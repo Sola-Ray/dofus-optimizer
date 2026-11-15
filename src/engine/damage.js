@@ -1,8 +1,12 @@
 // Formule de dégâts Dofus 3 et simulation des jets de sorts.
-//   brut   = floor(jet × (100 + carac + puissance) / 100 + Dommages + Dommages élément [+ Dommages critiques])
-//   bonus  = brut × (1 + % sorts) × (1 + % distance ou mêlée)    (catégories différentes : multiplicatif)
-//   final  = bonus × Π(1 + % dommages finaux) × (1 + % dommages subis par la cible)
-//   cible  = (final − résistance fixe [− rés. critiques]) × (1 − % résistance)
+//   brut   = floor(jet × (100 + carac + puissance) / 100) + Dommages + Dommages élément [+ Dommages critiques]
+//   cible  = floor((brut − résistance fixe [− rés. critiques]) × (1 − % résistance))
+//   final  = floor(cible × (1 + % sorts) × (1 + % distance ou mêlée) × Π(1 + % dommages finaux) × (1 + % subis))
+// Ordre des étapes et arrondis : ceux du client Dofus 2.48 décompilé (DamageUtil.getDamage, puis
+// getSpellDamage pour les % ; github.com/Romain-P/d2gen) : les résistances de la cible passent AVANT
+// les % sorts / distance / mêlée. Sans résistance fixe l'ordre ne change rien (la rés. en % se
+// multiplie) ; avec, la rés. fixe pèse plus. Vérifié sur DofusBook sans cible (52 jets,
+// test/rounding-hypotheses.mjs) ; à confirmer en jeu avec une cible à résistances (test/verify-ingame.mjs).
 import { ELEMENTS, ELEMENT_STAT, ELEMENT_DO, ELEMENT_RES, ELEMENT_RF, PA_CAP } from './rules.js';
 import { passiveEffect, paFactor } from './passives.js';
 
@@ -15,6 +19,8 @@ import { passiveEffect, paFactor } from './passives.js';
 //   add     : lignes absentes des données (jouées par un sous-sort non téléchargé)
 //   client  : garder les lignes d'affichage (explosion différée sûre : Sablier, Sentence…)
 //   delayed : écarter les lignes à retardement (coup qui ne part que sous condition)
+//   sub     : compter les lignes des sous-sorts (true, ou liste d'ids de sous-sorts) ; sinon écartées
+//             (variantes exclusives, rebonds sur d'autres cibles : voir build-data.mjs)
 const hit = (el, min, max, cmin, cmax) => [
   { k: 'dmg', el, min, max, crit: false, tm: 'A', z: '' },
   { k: 'dmg', el, min: cmin, max: cmax, crit: true, tm: 'A', z: '' },
@@ -91,7 +97,10 @@ function stack(per, n, note) {
 //     comptée une fois. Répétée dans la même zone, c'est un vrai second coup (Dagues Boomerang) ;
 //   - la ligne doit pouvoir toucher un ennemi ordinaire : A (ennemis), L (hors invocations) ou M
 //     (monstres) ; les lignes réservées aux invocations (J, I, S) ou aux alliés sont écartées ;
-//   - une ligne aléatoire (p) compte pour sa probabilité (Topkaj : un jet sur six).
+//   - une ligne aléatoire (p) compte pour sa probabilité (Topkaj : un jet sur six) ;
+//   - glyphes, pièges et runes posés par le sort (g, tr = 'G') : un déclenchement par lancer, la ligne
+//     la plus forte de chaque objet posé (une cible n'est que dans une de ses zones) ;
+//   - lignes de sous-sorts (s) : seulement avec la règle sub.
 const HUPPER_STATES = new Set(['290', '291', '292', '293']);
 const targetState = l => (l.tm || '').split(',').some(t => /^E\d+$/.test(t) && !HUPPER_STATES.has(t.slice(1)));
 const setupVariant = l => (l.tm || '').split(',').some(t => /^V\d+$/.test(t) || t === 'PB' || t === 'R');
@@ -101,7 +110,11 @@ const isDamage = l => l.k === 'dmg' || l.k === 'vol';
 export function directLines(spell) {
   const rule = SPELL_RULES[spell.id] || {};
   if (rule.none) return (spell.lines || []).filter(l => !isDamage(l));
-  const all = [...(spell.lines || []), ...(rule.add || [])];
+  // lignes de sous-sorts (s) : seulement si la règle le demande ; elles remplacent alors les lignes
+  // d'affichage du sort qui les recopient
+  const subs = rule.sub ? (spell.lines || []).filter(l => l.s && (rule.sub === true || rule.sub.includes(l.s))) : [];
+  const mirrored = l => l.c && subs.some(o => o.k === l.k && o.el === l.el && o.min === l.min && o.max === l.max && o.crit === l.crit);
+  const all = [...(spell.lines || []).filter(l => !l.s && !mirrored(l)), ...subs, ...(rule.add || [])];
   const without = new Set(all.flatMap(l => [...(l.tm || '').matchAll(/(^|,)\*e(\d+)/g)].map(m => m[2])));
   const states = [...new Set(all.filter(l => !l.tr).map(casterState).filter(st => st && !without.has(st)))];
   const usable = l => hitsEnemy(l) && !targetState(l) && !setupVariant(l) && !(rule.delayed && l.dl);
@@ -117,6 +130,14 @@ export function directLines(spell) {
     }
     out.push(l);
   }
+  // Glyphe, piège ou rune (g) : une cible n'est que dans une de ses zones (case centrale ou anneaux du
+  // Piège à Fragmentation) : on garde la ligne la plus forte par objet posé, élément et jet
+  const ground = new Map();
+  for (const l of out) if (l.g && isDamage(l)) {
+    const k = `${l.g}|${l.el}|${l.crit}`, o = ground.get(k);
+    if (!o || l.min + l.max > o.min + o.max) ground.set(k, l);
+  }
+  if (ground.size) for (let i = out.length - 1; i >= 0; i--) if (out[i].g && isDamage(out[i]) && ground.get(`${out[i].g}|${out[i].el}|${out[i].crit}`) !== out[i]) out.splice(i, 1);
   if (rule.stack) {
     const add = rule.stack.per * Math.min(rule.stack.n, rule.stack.max);
     return out.map(l => (isDamage(l) ? { ...l, min: l.min + add, max: l.max + add } : l));
@@ -168,7 +189,7 @@ export function elementSpells(spells, el) {
       parts = [part(s.lines.filter(l => hits(l, el)), null)];
       if (s.lines.some(worst)) parts.push(part(s.lines.filter(worst), 'worst'));
     }
-    return [{ id: s.id, cc, pa: s.pa, w: 1, parts }];
+    return [{ id: s.id, cc, pa: s.pa, w: 1, parts, zone: isZone(s) || undefined }];
   });
 }
 
@@ -196,31 +217,55 @@ export function multipliers(stats, mods, attack) {
   return pct * fin * (1 + mods.cible / 100);
 }
 
+// Profil PvE générique (game.pve, voir build-data.mjs) : résistances moyennes des monstres du
+// bestiaire au niveau du personnage. aoe = ennemis touchés en moyenne par un sort de zone ; ceux hors
+// du centre prennent moins (zone : −10 % par case depuis le centre, d'où PVE_SPLASH).
+export const PVE_SPLASH = 0.85;
+export const DEFAULT_AOE = 2;
+export function pveTarget(game, level, aoe = DEFAULT_AOE) {
+  const list = game?.pve || [];
+  if (!list.length) return null;
+  const p = list.reduce((b, x) => (Math.abs(x.l - level) < Math.abs(b.l - level) ? x : b));
+  return { l: p.l, n: p.n, res: p.res, rf: p.rf, aoe, zone: 1 + Math.max(0, aoe - 1) * PVE_SPLASH };
+}
+// Même profil au format de la cible de l'onglet Simulation (resFeu, rfFeu…)
+export function simTarget(t) {
+  const out = {};
+  if (t) for (const el of ELEMENTS) { out[ELEMENT_RES[el]] = t.res[el] || 0; out[ELEMENT_RF[el]] = t.rf[el] || 0; }
+  return out;
+}
+// Sort de zone : tous ses groupes DofusBook « Ennemi » (zb) sont une zone, pas une case. Vacarme,
+// dont la zone ne part que d'un Feu Follet, n'en est pas un.
+export const isZone = sp => !!sp?.zb?.length && sp.zb.every(([, zone]) => zone !== 'case');
+
 const critRate = (cc, stats) => cc > 0 ? Math.max(0, Math.min(1, (cc + (stats.crit || 0)) / 100)) : 0;
 
-// Dégâts moyens attendus (sans arrondis ni cible) d'un sort résumé, joué dans l'élément el
-function expected(sp, el, stats, mult) {
+// Dégâts moyens attendus (sans arrondis) d'un sort résumé, joué dans l'élément el, contre la cible
+// tgt (profil PvE, ou aucune) : rés. fixe retirée à chaque ligne, puis rés. en %, puis multiplicateurs
+function expected(sp, el, stats, mult, tgt) {
   const c = critRate(sp.cc, stats);
   let total = 0;
   for (const p of sp.parts) {
     const e = p.el === 'worst' ? worstOf(stats) : p.el || el;
     const m = (100 + (stats[ELEMENT_STAT[e]] || 0) + (stats.puissance || 0)) / 100;
-    const fixed = (stats.do || 0) + (stats[ELEMENT_DO[e]] || 0);
+    const fixed = (stats.do || 0) + (stats[ELEMENT_DO[e]] || 0) - (tgt?.rf[e] || 0);
+    const keep = tgt ? 1 - Math.min(tgt.res[e] || 0, 100) / 100 : 1;
     const normal = p.n * m + fixed * p.nLines;
     const crit = p.c * m + (fixed + (stats.doCrit || 0)) * p.nLines;
-    total += (1 - c) * normal + c * crit;
+    total += keep * ((1 - c) * normal + c * crit);
   }
-  return mult * total;
+  return mult * total * (tgt && sp.zone ? tgt.zone : 1);
 }
 
 // Poison d'un passif sur un tour, dans l'élément el. Hypothèse : comme un poison de sort, il profite
 // de la caractéristique, de la Puissance et des multiplicateurs finaux, pas des Dommages fixes ni des
 // % sorts / distance.
-export function poisonDamage(el, s, mods) {
+export function poisonDamage(el, s, mods, tgt = null) {
   if (!mods.poison) return 0;
+  const keep = tgt ? 1 - Math.min(tgt.res[el] || 0, 100) / 100 : 1;
   let fin = 1 + (s.pctFinaux || 0) / 100;
   for (const f of mods.finaux) fin *= 1 + f / 100;
-  return mods.poison * ((100 + (s[ELEMENT_STAT[el]] || 0) + (s.puissance || 0)) / 100) * fin * (1 + mods.cible / 100);
+  return keep * mods.poison * ((100 + (s[ELEMENT_STAT[el]] || 0) + (s.puissance || 0)) / 100) * fin * (1 + mods.cible / 100);
 }
 
 // Objectif du moteur : pour chaque élément joué, moyenne des dégâts attendus de ses sorts ;
@@ -233,11 +278,11 @@ export function elementScores(stats, ctx) {
   for (const el of ctx.elements) {
     const list = ctx.refSpells[el];
     const w = list.reduce((t, sp) => t + (sp.w ?? 1), 0);
-    out[el] = w ? list.reduce((t, sp) => t + (sp.w ?? 1) * expected(sp, el, s, mult), 0) / w : 0;
+    out[el] = w ? list.reduce((t, sp) => t + (sp.w ?? 1) * expected(sp, el, s, mult, ctx.target), 0) / w : 0;
     // un poison par tour, réparti sur les sorts lancés dans le tour (PA / coût moyen des sorts)
     if (mods.poison && w) {
       const cost = list.reduce((t, sp) => t + (sp.w ?? 1) * (sp.pa || 4), 0) / w;
-      out[el] += poisonDamage(el, s, mods) / Math.max(1, Math.min(PA_CAP, s.pa || PA_CAP) / cost);
+      out[el] += poisonDamage(el, s, mods, ctx.target) / Math.max(1, Math.min(PA_CAP, s.pa || PA_CAP) / cost);
     }
   }
   return out;
@@ -257,14 +302,16 @@ export function score(stats, ctx) {
   return Math.min(...Object.values(elementScores(stats, ctx))) * paFactor(ctx.paCurve, Math.min(PA_CAP, stats.pa || 0));
 }
 
-// Jet affiché comme en jeu, contre une cible
+// Jet affiché comme en jeu, contre une cible (ordre et arrondis du client, voir en tête du fichier)
 function hitValue(roll, el, stats, mult, target, isCrit) {
   const m = (100 + (stats[ELEMENT_STAT[el]] || 0) + (stats.puissance || 0)) / 100;
   const fixed = (stats.do || 0) + (stats[ELEMENT_DO[el]] || 0) + (isCrit ? stats.doCrit || 0 : 0);
-  let d = Math.floor(Math.floor(roll * m + fixed) * mult);
-  d -= (target[ELEMENT_RF[el]] || 0) + (isCrit ? target.resCrit || 0 : 0);
-  d = Math.floor(Math.max(0, d) * (100 - Math.min(target[ELEMENT_RES[el]] || 0, 100)) / 100);
-  return d;
+  // un seul arrondi sur jet × carac + Dommages (identique au client quand les Dommages sont entiers ;
+  // DofusBook fait ainsi avec des Dommages non entiers : Vacarme du stuff 15Y7N)
+  let d = Math.floor(roll * m + fixed);
+  d = Math.max(0, d - (target[ELEMENT_RF[el]] || 0) - (isCrit ? target.resCrit || 0 : 0));
+  d = Math.floor(d * (100 - Math.min(target[ELEMENT_RES[el]] || 0, 100)) / 100);
+  return Math.floor(d * mult);
 }
 
 function healValue(roll, el, stats) {

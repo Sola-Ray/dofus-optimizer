@@ -10,7 +10,7 @@ import {
   DERIVED, totalStat,
 } from './rules.js';
 import { parseCriteria, checkCriteria } from './criteria.js';
-import { classSpells, elementSpells, score, elementScores, paFactor, SPELL_RULES } from './damage.js';
+import { classSpells, elementSpells, score, elementScores, paFactor, SPELL_RULES, pveTarget, simTarget, DEFAULT_AOE } from './damage.js';
 import { turnDamage } from './rotation.js';
 import { PASSIVES } from './passives.js';
 
@@ -37,6 +37,11 @@ export const DEFAULT_CONFIG = {
   gelanoPaPm: false, // impose le Gelano (1 PA) exo PM
   maxIterations: 14,
   spells: [], // sorts à optimiser (ids) ; vide = automatique, voir pickSpells
+  // Cible des dégâts : 'pve' = monstre moyen du bestiaire au niveau du perso (résistances en % et
+  // fixes, voir pveTarget dans damage.js), 'none' = dégâts bruts sans cible.
+  // aoe : ennemis touchés en moyenne par un sort de zone en PvE (1 = pas de bonus de zone).
+  target: 'pve',
+  aoe: DEFAULT_AOE,
 };
 
 // Gelano : anneau niveau 60 à 1 PA, imposé avec un exo PM quand gelanoPaPm est coché
@@ -185,8 +190,11 @@ export function prepare(game, cfg) {
 const AUTO_STATS = { puissance: 200, crit: 50, doCrit: 100 };
 const pickCache = new Map();
 export function pickSpells(game, cfg) {
-  const key = JSON.stringify([cfg.breedId, cfg.level, cfg.elements, cfg.attack, cfg.min?.pa, cfg.spells, cfg.scenario]);
+  const key = JSON.stringify([cfg.breedId, cfg.level, cfg.elements, cfg.attack, cfg.min?.pa, cfg.spells, cfg.scenario, cfg.target, cfg.aoe]);
   if (pickCache.has(key)) return pickCache.get(key);
+  // en PvE, la rotation de référence voit les résistances du monstre moyen et les zones
+  const tgt = targetOf(game, cfg);
+  const turnOpts = tgt ? { target: simTarget(tgt), zone: tgt.zone } : {};
   const spells = classSpells(game, cfg.breedId, cfg.level);
   const chosen = new Set(cfg.spells || []);
   const stats = { ...AUTO_STATS, pa: Math.max(6, cfg.min?.pa || 12) };
@@ -198,7 +206,7 @@ export function pickSpells(game, cfg) {
   // sort à deux lignes), puis le combat d'un élément seul s'il n'y apparaît pas
   const castsOf = list => {
     const casts = {};
-    const fight = turnDamage(list, stats, { elements: cfg.elements, attack: cfg.attack, scenario: 'moyen', passives: [] }).average.turns;
+    const fight = turnDamage(list, stats, { elements: cfg.elements, attack: cfg.attack, scenario: 'moyen', passives: [] }, turnOpts).average.turns;
     for (const t of fight) for (const c of t.casts) casts[c.id] = (casts[c.id] || 0) + c.count;
     return casts;
   };
@@ -222,7 +230,7 @@ export function pickSpells(game, cfg) {
     refSpells[el] = list.length ? list : generic;
     spellPicks[el] = { mode: list.length ? mode : 'générique', spells: list.map(sp => ({ id: sp.id, n: spells.find(x => x.id === sp.id)?.n || '', w: sp.w })) };
   }
-  const out = { refSpells, spellPicks, paCurve: paCurveOf(cfg.spells?.length ? spells.filter(sp => chosen.has(sp.id)) : played, stats, cfg), play: playOf(game, spells, refSpells) };
+  const out = { refSpells, spellPicks, paCurve: paCurveOf(cfg.spells?.length ? spells.filter(sp => chosen.has(sp.id)) : played, stats, cfg, turnOpts), play: playOf(game, spells, refSpells) };
   pickCache.set(key, out);
   return out;
 }
@@ -232,11 +240,11 @@ export function pickSpells(game, cfg) {
 // par défaut). Tour moyen d'un combat de 5 tours, ou meilleur tour en burst. Croissante : un PA en
 // trop ne fait jamais perdre de dégâts. Le moteur l'utilise en log (variables zpa_p du modèle).
 export const PA_MAX = 24;
-function paCurveOf(spells, stats, cfg) {
+function paCurveOf(spells, stats, cfg, turnOpts = {}) {
   const ref = stats.pa;
   const dmg = [];
   for (let p = 0; p <= PA_MAX; p++) {
-    const r = turnDamage(spells, { ...stats, pa: p }, { elements: cfg.elements, attack: cfg.attack, scenario: 'moyen', passives: [] }, { pa: p });
+    const r = turnDamage(spells, { ...stats, pa: p }, { elements: cfg.elements, attack: cfg.attack, scenario: 'moyen', passives: [] }, { ...turnOpts, pa: p });
     dmg.push(Math.max(dmg[p - 1] || 0, cfg.scenario === 'burst' ? r.best.dmg : r.average.dmg));
   }
   if (!(dmg[ref] > 0)) return null;
@@ -261,6 +269,9 @@ function playOf(game, spells, refSpells) {
   return w ? { aoe: aoe / w, contact: contact / w, ranged: ranged / w } : null;
 }
 
+// Cible des dégâts selon la config : profil PvE au niveau du perso, ou aucune
+export const targetOf = (game, cfg) => (cfg.target === 'pve' ? pveTarget(game, cfg.level, cfg.aoe ?? DEFAULT_AOE) : null);
+
 // Partie du problème qui ne dépend pas des items : sorts de référence, transcendances, critique visé.
 // Sert aussi à évaluer un stuff modifié à la main.
 export function problemBase(game, cfg) {
@@ -281,6 +292,7 @@ export function problemBase(game, cfg) {
   }));
   return {
     cfg, keys: [...keys], refSpells, spellPicks, paCurve, play, breed, runeWeight: game.runeWeight, setsById: game.sets, trans, critTarget,
+    target: targetOf(game, cfg),
     base: baseStats(cfg.level), points: statPoints(cfg.level),
   };
 }
@@ -318,7 +330,7 @@ export const scrollOf = cfg => cfg.scroll ?? (cfg.fullScroll ? SCROLL : 0);
 export function ctxOf(problem, passives, real = false) {
   const { cfg } = problem;
   return {
-    elements: cfg.elements, attack: cfg.attack, scenario: cfg.scenario, refSpells: problem.refSpells, passives,
+    elements: cfg.elements, attack: cfg.attack, scenario: cfg.scenario, refSpells: problem.refSpells, passives, target: problem.target,
     paCurve: problem.paCurve, play: problem.play, ignoreCrit: !real && problem.mode === 'noncrit',
   };
 }

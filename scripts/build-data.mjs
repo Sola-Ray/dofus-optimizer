@@ -138,6 +138,39 @@ for (const s of sets) {
   outSets[s.id] = { n: fr(s.name), b: bonus };
 }
 
+// Sorts lancés par un sort (fetch-data.mjs les télécharge) :
+//   - sous-sorts (SUB_SPELL_EFFECTS, diceNum = sort, diceSide = grade) lancés tout de suite (pas de
+//     déclencheur) sur un ennemi : leurs lignes de dégâts sont marquées s = id, avec les conditions du
+//     masque de l'effet qui les lance (état du lanceur, de la cible…). Ils ne comptent que si
+//     SPELL_RULES le demande (sub, dans damage.js) : la plupart sont des variantes exclusives (Ydra
+//     selon que la lance est tenue), des rebonds sur d'autres cibles (Sables du Temps) ou recopiés par
+//     une ligne d'affichage du sort ; les additionner gonflait les dégâts (Ydra ×3) ;
+//   - glyphes, pièges et runes (GROUND_EFFECTS, diceNum = sort de l'objet posé) : leurs lignes
+//     frappent plus tard, un ennemi qui entre ou reste dedans : marquées g = id et tr = 'G', comptées
+//     pour un déclenchement par lancer (comme un poison).
+const SUB_SPELL_EFFECTS = new Set([1160, 792, 2960, 2794, 2160, 1017, 1019, 2795]);
+const GROUND_EFFECTS = new Set([400, 401, 402, 1165, 1091, 2022]);
+const hitsEnemyMask = tm => (tm || 'A').split(',').some(t => t === 'A' || t === 'L' || t === 'M');
+function subLevel(e) {
+  const sub = spellById.get(e.diceNum);
+  const lv = (sub?.spellLevels || []).map(l => levelById.get(l)).filter(Boolean);
+  return lv.length ? lv[Math.min(Math.max(e.diceSide, 1), lv.length) - 1] : null;
+}
+function launchedLines(e, crit, depth, lines) {
+  if (e.forClientOnly) return [];
+  const ground = GROUND_EFFECTS.has(e.effectId);
+  if (!ground && !(SUB_SPELL_EFFECTS.has(e.effectId) && !(e.triggers && e.triggers !== 'I') && hitsEnemyMask(e.targetMask))) return [];
+  const l = subLevel(e);
+  if (!l) return [];
+  // filtres du masque de l'effet lanceur (tout sauf les lettres de type) : hérités par les lignes
+  const filters = (e.targetMask || '').split(',').filter(t => t && !/^[a-zA-Z]$/.test(t));
+  const tm = x => [...new Set([...(x.tm || 'A').split(','), ...filters])].join(',');
+  // un sous-sort critique n'a pas d'effets critiques à part : ses effets normaux servent aux deux jets
+  return lines(l.effects || [], crit, depth + 1)
+    .filter(x => !x.c)
+    .map(x => (ground ? { ...x, tm: tm(x), g: e.diceNum, tr: x.tr || 'G' } : { ...x, tm: tm(x), s: x.s || e.diceNum }));
+}
+
 // Sorts : niveau le plus haut accessible au niveau 200
 function spellInfo(id) {
   const s = spellById.get(id);
@@ -145,9 +178,9 @@ function spellInfo(id) {
   const lv = (s.spellLevels || []).map(l => levelById.get(l)).filter(l => l && l.minPlayerLevel <= 200);
   const l = lv[lv.length - 1];
   if (!l) return null;
-  const lines = (effects, crit) => effects.flatMap(e => {
+  const lines = (effects, crit, depth = 0) => effects.flatMap(e => {
     const m = SPELL_LINES[e.effectId];
-    if (!m) return [];
+    if (!m) return depth < 3 ? launchedLines(e, crit, depth, lines) : [];
     const min = e.diceNum, max = Math.max(e.diceNum, e.diceSide);
     // tr = déclencheur (poison de début / fin de tour…), z = zone : servent à écarter les lignes
     // qui ne sont pas un coup direct sur la cible (voir directLines dans damage.js)
@@ -268,7 +301,40 @@ for (const [k, asset] of Object.entries(statIcon)) {
   try { await readFile(new URL(`${asset}.png`, ICONS)); } catch { delete statIcon[k]; }
 }
 
+// Profil PvE générique : résistances moyennes (en % et fixes) des monstres du bestiaire (hors
+// monstres de quête), par niveau de personnage l = 10, 20… 200. Un monstre compte une fois : moyenne
+// de ses grades de niveau l − 25 à l + 40 (ce qu'un personnage de niveau l affronte). Les % sont
+// plafonnés à 100 (immunité).
+const PVE_EL = { neutre: 'Neutral', terre: 'Earth', feu: 'Fire', eau: 'Water', air: 'Air' };
+const pve = [];
+try {
+  const monsters = (await read('monsters')).filter(m => !m.hideInBestiary && !m.isQuestMonster && m.grades?.length);
+  for (let l = 10; l <= 200; l += 10) {
+    const groups = monsters.map(m => m.grades.filter(g => g.level >= l - 25 && g.level <= l + 40)).filter(gs => gs.length);
+    if (!groups.length) continue;
+    const avg = f => +(groups.reduce((t, gs) => t + gs.reduce((u, g) => u + f(g), 0) / gs.length, 0) / groups.length).toFixed(2);
+    const res = {}, rf = {};
+    for (const [el, k] of Object.entries(PVE_EL)) {
+      res[el] = avg(g => Math.min(100, g[`reduction${k}`] || 0));
+      rf[el] = avg(g => g[`reduction${k}Flat`] || 0);
+    }
+    pve.push({ l, n: groups.length, res, rf });
+  }
+} catch (e) {
+  if (e.code !== 'ENOENT') throw e;
+  console.warn('data/raw/monsters.json absent (npm run data) : pas de profil PvE');
+}
+
+// Noms des états (masques « EN », « *EN » des sorts), pour les notes affichées
+const states = {};
+try {
+  const used = new Set(Object.values(outSpells).flatMap(s => s.grades.flatMap(g => g.lines.flatMap(l => [...(l.tm || '').matchAll(/E(\d+)/gi)].map(m => m[1])))));
+  for (const st of await read('spell-states')) if (used.has(String(st.id)) && fr(st.name)) states[st.id] = fr(st.name);
+} catch (e) {
+  if (e.code !== 'ENOENT') throw e;
+}
+
 await mkdir(new URL('../public/', import.meta.url), { recursive: true });
-const game = { builtAt: new Date().toISOString(), items: outItems, sets: outSets, breeds: outBreeds, spells: outSpells, passives, runeWeight, transcendance, statIcon };
+const game = { builtAt: new Date().toISOString(), items: outItems, sets: outSets, breeds: outBreeds, spells: outSpells, passives, runeWeight, transcendance, statIcon, pve, states };
 await writeFile(new URL('../public/game.json', import.meta.url), JSON.stringify(game));
 console.log(`transcendance ${transcendance.length}, items ${outItems.length}, panoplies ${Object.keys(outSets).length}, classes ${outBreeds.length}, sorts ${Object.keys(outSpells).length}, passifs ${Object.keys(passives).length}`);

@@ -1,7 +1,7 @@
 import { DEFAULT_CONFIG, AUTO_ELEMENTS } from './engine/optimize.js';
 import { DEFAULT_LEVELING, suggestTiers } from './engine/leveling.js';
 import { teamPlan, initiativeOf } from './engine/team.js';
-import { simulateSpell, classSpells, passivePoison } from './engine/damage.js';
+import { simulateSpell, classSpells, passivePoison, pveTarget, simTarget, DEFAULT_AOE } from './engine/damage.js';
 import { turnDamage, equippedWeapon } from './engine/rotation.js';
 import { PASSIVES } from './engine/passives.js';
 import { evaluateStuff, placeItem, alternatives } from './engine/edit.js';
@@ -142,6 +142,12 @@ function renderConfig() {
         <label><input type="radio" name="attack" value="dist" ${config.attack === 'dist' ? 'checked' : ''}>Distance</label>
         <label><input type="radio" name="attack" value="melee" ${config.attack === 'melee' ? 'checked' : ''}>Mêlée</label>
       </fieldset>
+      <fieldset class="seg"><legend>Cible</legend>
+        <label title="Monstre moyen du bestiaire à ton niveau : résistances en % et fixes, sorts de zone qui touchent plusieurs ennemis"><input type="radio" name="target" value="pve" ${config.target !== 'none' ? 'checked' : ''}>PvE générique</label>
+        <label title="Dégâts bruts, une seule cible sans résistance"><input type="radio" name="target" value="none" ${config.target === 'none' ? 'checked' : ''}>Sans cible</label>
+      </fieldset>
+      ${config.target !== 'none' ? `<label class="field small" title="Ennemis touchés en moyenne par un sort de zone ; ceux hors du centre prennent un peu moins">Ennemis touchés par une zone
+        <input type="number" id="aoe" min="1" max="4" step="0.5" value="${config.aoe ?? DEFAULT_AOE}"></label>` : ''}
       <fieldset class="seg seg3"><legend>Passifs comptés sur</legend>
         <label title="Moyenne sur un combat de 5 tours"><input type="radio" name="scenario" value="moyen" ${config.scenario === 'moyen' ? 'checked' : ''}>Combat moyen</label>
         <label title="Le premier tour du combat"><input type="radio" name="scenario" value="tour1" ${config.scenario === 'tour1' ? 'checked' : ''}>Tour 1</label>
@@ -236,6 +242,8 @@ function onConfigChange(e) {
   else if (t.id === 'lvScroll') config.leveling.scroll = Number(t.value);
   else if (t.id === 'lvFm') { config.leveling.fm = t.checked; redraw = true; }
   else if (t.name === 'attack') config.attack = t.value;
+  else if (t.name === 'target') { config.target = t.value; redraw = true; }
+  else if (t.id === 'aoe') config.aoe = Math.min(4, Math.max(1, Number(t.value) || DEFAULT_AOE));
   else if (t.name === 'scenario') config.scenario = t.value;
   else if (t.name === 'critMode') config.critMode = t.value;
   else if (t.id === 'scroll') config.fullScroll = t.checked;
@@ -756,7 +764,7 @@ function renderStuff() {
     ${saveBar()}
     ${levelingHeader()}
     <div class="score-row">
-      ${Object.entries(r.elementScores).map(([el, v]) => `<div class="score el-${el}"><span>${EL_LABEL[el]}</span><strong>${fmt(v)}</strong><small>dégâts moyens par sort (sans cible)</small></div>`).join('')}
+      ${Object.entries(r.elementScores).map(([el, v]) => `<div class="score el-${el}"><span>${EL_LABEL[el]}</span><strong>${fmt(v)}</strong><small>${r.config.target === 'none' ? 'dégâts moyens par sort (sans cible)' : `dégâts moyens par sort, monstre moyen niv. ${pveTarget(game, r.config.level)?.l ?? r.config.level}, zones sur ${r.config.aoe ?? DEFAULT_AOE} ennemis`}</small></div>`).join('')}
       <div class="score"><span>Points de carac.</span><strong>${Object.entries(r.points).map(([k, v]) => `${v} ${STAT_LABEL[k]}`).join(', ') || '—'}</strong><small>${r.pointsCost} / ${r.pointsMax} points utilisés</small></div>
     </div>
     ${autoBanner()}
@@ -844,6 +852,7 @@ function renderSim() {
   $('#tab-sim').innerHTML = `
     <details class="target" open>
       <summary>Adversaire</summary>
+      ${pveTarget(game, r.config.level) ? `<p class="hint"><button type="button" class="link" id="pveFill">Monstre moyen niv. ${pveTarget(game, r.config.level).l}</button> : résistances moyennes des ${pveTarget(game, r.config.level).n} monstres du bestiaire à ce niveau (celles que vise le profil PvE).</p>` : ''}
       <div class="grid5">
         ${tField('pv', 'PV')}${tField('pctSubis', '% dommages subis')}${tField('resCrit', 'Rés. critiques')}
       </div>
@@ -885,6 +894,11 @@ function renderSim() {
     </div>
   `;
   $('#tab-sim').querySelectorAll('[data-spell]').forEach(b => b.onclick = () => { selectedSpell = Number(b.dataset.spell); renderSim(); });
+  if ($('#pveFill')) $('#pveFill').onclick = () => {
+    target = { ...target, ...Object.fromEntries(Object.entries(simTarget(pveTarget(game, r.config.level))).map(([k, v]) => [k, Math.round(v)])) };
+    try { localStorage.setItem(TARGET_STORE, JSON.stringify(target)); } catch { /* ignoré */ }
+    renderSim();
+  };
   $('#tab-sim').querySelectorAll('[data-target]').forEach(inp => inp.onchange = () => {
     target[inp.dataset.target] = Number(inp.value) || 0;
     try { localStorage.setItem(TARGET_STORE, JSON.stringify(target)); } catch { /* ignoré */ }

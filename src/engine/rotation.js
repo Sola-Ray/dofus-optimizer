@@ -23,7 +23,7 @@
 //     à relance n'est pas forcément lancé dès qu'il revient), moyenne des dégâts des tours.
 //   - PA constants à chaque tour (stats.pa par défaut). Les passifs suivent ctx.scenario pour tous
 //     les tours ; les PA gagnés par les passifs sont déjà comptés en % de dégâts (voir passives.js).
-import { simulateSpell, SPELL_RULES } from './damage.js';
+import { simulateSpell, SPELL_RULES, isZone } from './damage.js';
 import { PA_CAP } from './rules.js';
 
 const NO_TARGET = {};
@@ -39,14 +39,15 @@ function weaponCast(w, stats, ctx, target) {
 }
 
 // Sorts lançables et leurs limites. spells = classSpells(…) (déjà au bon grade).
-export function turnOptions(spells, stats, ctx, { target = NO_TARGET, weapon = null, targets = 1 } = {}) {
+// zone : multiplicateur des sorts de zone (ennemis en plus touchés en PvE, voir pveTarget dans damage.js)
+export function turnOptions(spells, stats, ctx, { target = NO_TARGET, weapon = null, targets = 1, zone = 1 } = {}) {
   const played = l => (l.k === 'dmg' || l.k === 'vol') && (l.el === 'best' || ctx.elements.includes(l.el));
   const out = [];
   for (const sp of spells) {
     // règle « all » (Torrent Arcanique) : s'il touche un élément joué, toutes ses lignes frappent
     const lines = SPELL_RULES[sp.id]?.all && sp.lines.some(played) ? sp.lines.filter(l => l.k === 'dmg' || l.k === 'vol') : sp.lines.filter(played);
     if (!lines.length || !sp.pa) continue;
-    const dmg = simulateSpell({ ...sp, lines }, stats, ctx, target).average;
+    const dmg = simulateSpell({ ...sp, lines }, stats, ctx, target).average * (isZone(sp) ? zone : 1);
     if (dmg <= 0) continue;
     const lim = sp.lim || {};
     const cd = Math.max(lim.cd || 0, lim.gcd || 0);

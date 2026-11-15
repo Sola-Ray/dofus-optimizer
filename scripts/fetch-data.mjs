@@ -81,12 +81,38 @@ const spells = await fetchByIds('spells', [...spellIds]);
 const levelIds = spells.flatMap(s => s.spellLevels || []);
 const spellLevels = await fetchByIds('spell-levels', levelIds);
 
-// Sorts déclenchés depuis les niveaux de sorts d'items (passifs à plusieurs étages)
-const nested = new Set();
-for (const lvl of spellLevels) for (const e of [...(lvl.effects || []), ...(lvl.criticalEffect || [])])
-  if (e.spellId > 0 && !spellIds.has(e.spellId)) nested.add(e.spellId);
-const nestedSpells = nested.size ? await fetchByIds('spells', [...nested]) : [];
-const nestedLevels = nestedSpells.length ? await fetchByIds('spell-levels', nestedSpells.flatMap(s => s.spellLevels || [])) : [];
+// Sorts lancés par un autre sort, sur plusieurs étages : passifs d'items (spellId), sous-sorts
+// (diceNum des effets SUB_SPELL_EFFECTS) et sorts des glyphes, pièges et runes (GROUND_EFFECTS)
+const SUB_SPELL_EFFECTS = [1160, 792, 2960, 2794, 2160, 1017, 1019, 2795];
+const GROUND_EFFECTS = [400, 401, 402, 1165, 1091, 2022];
+const SUMMON_EFFECTS = [181, 1011, 1008, 405, 2796]; // diceNum = id du monstre invoqué
+const launched = e => {
+  const out = [];
+  if (e.spellId > 0) out.push(e.spellId);
+  if ((SUB_SPELL_EFFECTS.includes(e.effectId) || GROUND_EFFECTS.includes(e.effectId)) && e.diceNum > 0) out.push(e.diceNum);
+  return out;
+};
+const nestedSpells = [], nestedLevels = [];
+let frontier = spellLevels;
+for (let depth = 0; depth < 6 && frontier.length; depth++) {
+  const next = new Set();
+  for (const lvl of frontier) for (const e of [...(lvl.effects || []), ...(lvl.criticalEffect || [])])
+    for (const id of launched(e)) if (!spellIds.has(id)) { next.add(id); spellIds.add(id); }
+  if (!next.size) break;
+  const sp = await fetchByIds('spells', [...next]);
+  const lv = await fetchByIds('spell-levels', sp.flatMap(s => s.spellLevels || []));
+  nestedSpells.push(...sp); nestedLevels.push(...lv);
+  frontier = lv;
+}
+
+// Monstres : résistances pour le profil PvE, ratios et sorts des invocations
+const MONSTER_FIELDS = ['id', 'name', 'race', 'grades', 'subareas', 'isBoss', 'isMiniBoss', 'useSummonSlot', 'hideInBestiary', 'isQuestMonster', 'characRatios', 'spells', 'spellGrades'];
+const monsters = (await fetchAll('monsters', MONSTER_FIELDS.map(f => `&$select[]=${f}`).join('')))
+  .map(({ grades, ...m }) => ({ ...m, grades: (grades || []).map(({ bonusCharacteristics: _b, ...g }) => g) }));
+const states = await fetchAll('spell-states', '&$select[]=id&$select[]=name');
+const summoned = new Set();
+for (const lvl of [...spellLevels, ...nestedLevels]) for (const e of lvl.effects || []) if (SUMMON_EFFECTS.includes(e.effectId)) summoned.add(e.diceNum);
+process.stdout.write(`invocations des sorts : ${summoned.size}\n`);
 
 await Promise.all([
   save('characteristics', characteristics),
@@ -98,5 +124,7 @@ await Promise.all([
   save('item-sets', sets),
   save('spells', [...spells, ...nestedSpells]),
   save('spell-levels', [...spellLevels, ...nestedLevels]),
+  save('monsters', monsters),
+  save('spell-states', states),
 ]);
 console.log('OK');

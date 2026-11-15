@@ -11,7 +11,7 @@ import highsLoader from 'highs';
 import { optimize, refinish, normalizeConfig, critModes, parseCritMode } from '../src/engine/optimize.js';
 import { evaluateStuff } from '../src/engine/edit.js';
 import { createSession } from '../src/engine/session.js';
-import { simulateSpell, spellAtLevel, SPELL_RULES } from '../src/engine/damage.js';
+import { simulateSpell, spellAtLevel, SPELL_RULES, pveTarget, isZone } from '../src/engine/damage.js';
 import { huzounetStuffs, huzounetResult } from './huzounet.mjs';
 import { totalStat } from '../src/engine/rules.js';
 
@@ -63,11 +63,20 @@ test('formule de dégâts : cas calculé à la main', () => {
   const spell = { id: -1, cc: 0, pa: 3, lines: [{ k: 'dmg', el: 'feu', min: 100, max: 100, crit: false }] };
   const stats = { intel: 900, puissance: 100, do: 20, doFeu: 30, pctSorts: 10, pctDist: 10 };
   const ctx = { elements: ['feu'], attack: 'dist', scenario: 'moyen', passives: [] };
-  // floor(100 × 11 + 50) = 1150 ; × 1,1 × 1,1 = 1391,5 → 1391 ; (1391 − 10) × 0,8 = 1104,8 → 1104
+  // ordre du client (résistances avant les %) : floor(100 × 11) + 50 = 1150 ; (1150 − 10) × 0,8 = 912 ;
+  // × 1,1 × 1,1 = 1103,52 → 1103
   const res = simulateSpell(spell, stats, ctx, { resFeu: 20, rfFeu: 10 });
-  assert.equal(res.rows.normal[0].min, 1104);
-  // en mêlée, le % distance ne compte pas : 1150 × 1,1 = 1265 → (1265 − 10) × 0,8 = 1004
-  assert.equal(simulateSpell(spell, stats, { ...ctx, attack: 'melee' }, { resFeu: 20, rfFeu: 10 }).rows.normal[0].min, 1004);
+  assert.equal(res.rows.normal[0].min, 1103);
+  // en mêlée, le % distance ne compte pas : 912 × 1,1 = 1003,2 → 1003
+  assert.equal(simulateSpell(spell, stats, { ...ctx, attack: 'melee' }, { resFeu: 20, rfFeu: 10 }).rows.normal[0].min, 1003);
+});
+
+test('profil PvE : résistances des monstres et sorts de zone', () => {
+  const t = pveTarget(game, 200);
+  assert.ok(t.n > 100, 'assez de monstres au niveau 200');
+  for (const el of ['feu', 'eau', 'terre', 'air']) assert.ok(t.res[el] > 0 && t.res[el] < 50, `rés. ${el} plausible`);
+  assert.equal(pveTarget(game, 200, 1).zone, 1, 'une zone sur 1 ennemi ne rapporte rien de plus');
+  assert.ok(isZone(game.spells[12941]) === false && isZone(game.spells[25856]) === false, 'Vacarme et un piège mono-cellule ne sont pas des zones');
 });
 
 test('lignes de dégâts gardées par sort', () => {
@@ -75,6 +84,10 @@ test('lignes de dégâts gardées par sort', () => {
   assert.equal(count(25856), 1, 'Vacarme : la variante Feu Follet ne compte pas');
   assert.equal(count(32446), 2, 'Flèche Dévorante : lignes réservées aux états écartées');
   assert.equal(count(13438), 2, 'Dagues Boomerang : vrai second coup');
+  assert.equal(count(23723), 1, 'Ydra : les sous-sorts selon la lance sont des variantes');
+  assert.equal(count(13292), 1, 'Sables du Temps : les rebonds frappent d’autres cibles');
+  assert.equal(count(12941), 1, 'Piège à Fragmentation : une cible n’est que dans une zone du piège');
+  assert.equal(count(12988), 4, 'Défiance : le glyphe frappe dans 4 éléments');
 });
 
 test('paliers de panoplie : b[n] = bonus à n objets', () => {
@@ -102,11 +115,12 @@ test('forgemagie finale : conditions de port respectées', { timeout: 120_000 },
   assert.deepEqual(r.violations, []);
 });
 
-// Score attendu du moteur sur un stuff Huzounet donné, mêmes contraintes (voir compare-huzounet.mjs).
-// Iop terre : plancher à 55 % de critique. Eni feu : le compromis à 70 % bat 100 % (1022,7) et sans
-// critique (977,8). Iop terre reste 0,3 % sous Huzounet : son stuff joue 26 % de critique, ce qu'aucun
-// mode ne couvre (sans critique compte 0, les planchers s'arrêtent à 55 %) ; d'où la marge de 1 %.
-const SNAPSHOT = { '1Kjm2': [1448.7, 'crit55'], '15Y7N': [1048.8, 'crit70'] };
+// Score attendu du moteur sur un stuff Huzounet donné, mêmes contraintes (voir compare-huzounet.mjs),
+// contre la cible PvE générique (défaut). Mettre à jour avec node test/snapshot-scores.mjs.
+// Iop terre : plancher à 55 % de critique. Eni feu : compromis à 70 %. Iop terre reste 0,5 % sous
+// Huzounet : son stuff joue 26 % de critique, ce qu'aucun mode ne couvre (sans critique compte 0, les
+// planchers s'arrêtent à 55 %) ; d'où la marge de 1 %. Sans cible : 1 448,7 et 1 048,8.
+const SNAPSHOT = { '1Kjm2': [1253.2, 'crit55'], '15Y7N': [1780.0, 'crit70'] };
 const BEAT_MARGIN = 0.01;
 
 test('mode critique auto : 100 %, sans, et deux planchers intermédiaires', () => {
