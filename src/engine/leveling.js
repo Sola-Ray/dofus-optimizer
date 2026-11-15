@@ -14,7 +14,7 @@ import { classSpells, elementSpells, score } from './damage.js';
 export const DEFAULT_LEVELING = {
   tiers: [
     { level: 50, pa: 8, pm: 4 }, { level: 80, pa: 9, pm: 4 }, { level: 110, pa: 10, pm: 5 },
-    { level: 150, pa: 11, pm: 5 },
+    { level: 150, pa: 11, pm: 5 }, { level: 180, pa: 12, pm: 6 },
   ],
   keepGain: 3, // % de dégâts minimum pour changer un item
   fm: false, // forgemagie sur les stuffs de leveling
