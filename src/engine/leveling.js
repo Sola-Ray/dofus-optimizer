@@ -7,7 +7,7 @@
 // n'est changé que s'il rapporte au moins X % de dégâts (cumulés sur les paliers où il reste porté).
 import {
   prepare, normalizeConfig, gelanoLevel, buildSections, lpText, readSolution, solutionStats, makeCuts,
-  pruneTopK, rebuildProblem, startStatsOf, startCuts, kelley, finalize, buildResult, cutRow, ctxOf,
+  pruneTopK, rebuildProblem, startStatsOf, startCuts, kelley, finalize, buildResult, cutRow, ctxOf, mapCut, mapStart,
 } from './optimize.js';
 import { classSpells, elementSpells, score } from './damage.js';
 
@@ -23,6 +23,8 @@ export const DEFAULT_LEVELING = {
 
 // Items gardés par emplacement et par direction pour chaque palier (union sur tous les paliers)
 const TIER_K = 20;
+// Items gardés par emplacement et par direction dans le modèle commun restreint
+const SUB_K = 8;
 
 // Niveaux d'obtention des sorts de dégâts des éléments joués
 export function suggestTiers(game, breedId, elements) {
@@ -82,81 +84,28 @@ export async function optimizeLeveling(solver, game, config, onProgress = () => 
     return kelley(solver, p, cuts, null, e => onProgress({ ...e, mode: `t${k}`, label: label(k) }), 1).then(best => ({ best, cuts }));
   }));
 
-  // 2. Modèle commun
-  const parts = problems.map((p, k) => {
-    const s = buildSections(p, alone[k].cuts);
-    return {
-      obj: suffix(s.obj, k), rows: s.rows.map(r => suffix(r, k)), bounds: s.bounds.map(b => suffix(b, k)),
-      generals: s.generals.map(g => `${g}__${k}`), binaries: s.binaries.map(b => `${b}__${k}`),
-    };
+  // 2. Modèle commun, d'abord restreint (items des paliers seuls, du support de la relaxation commune
+  //    et quelques-uns par direction et par palier) : ses MIP sont rapides et donnent un départ et des
+  //    tangentes presque optimaux. Puis le modèle complet, qui n'a souvent plus qu'à prouver l'optimum.
+  const sols0 = alone.map(a => a.best);
+  const cutsOf = alone.map(a => a.cuts);
+  const keep = new Set(sols0.flatMap(s => s.items.map(it => it.id)));
+  const lp = await jointRelaxation(solver, problems, cutsOf, lambda);
+  if (lp) problems.forEach((p, k) => p.items.forEach(it => { if ((lp.cols[`x${it.idx}__${k}`]?.Primal ?? 0) > 1e-6) keep.add(it.id); }));
+  for (const p of problems) pruneTopK(p, startStatsOf(p), SUB_K).items.forEach(it => keep.add(it.id));
+  const chosen = problems.map(p => p.items.filter(it => keep.has(it.id)));
+  const subs = problems.map((p, k) => rebuildProblem(p, chosen[k]));
+  const toFull = chosen.map(list => list.map(it => it.idx));
+  const toSub = toFull.map(list => new Map(list.map((i, j) => [i, j])));
+  const subCuts = cutsOf.map((cs, k) => cs.map(c => mapCut(c, i => toSub[k].get(i))));
+  const n0 = subCuts.map(cs => cs.length);
+  const renamed = (sols, ps, map) => sols.map((s, k) => {
+    const cols = mapStart(s.cols, i => map[k](i), ps[k].sets);
+    return { ...readSolution(ps[k], cols), cols };
   });
-  const idxOf = problems.map(p => new Map(p.items.map(it => [it.id, it.idx])));
-  const chg = [];
-  for (let k = 1; k < problems.length; k++) {
-    for (const it of problems[k].items) {
-      const prev = idxOf[k - 1].get(it.id);
-      const c = `c${it.id}__${k}`;
-      chg.push({ c, k, id: it.id, row: ` chg${it.id}__${k}: ${c} - x${it.idx}__${k}${prev === undefined ? '' : ` + x${prev}__${k - 1}`} >= 0` });
-    }
-  }
-  const joint = {
-    obj: parts.map(p => p.obj).join('') + chg.map(x => ` - ${lambda.toFixed(9)} ${x.c}`).join(''),
-    rows: [...parts.flatMap(p => p.rows), ...chg.map(x => x.row)],
-    bounds: [...parts.flatMap(p => p.bounds), ...chg.map(x => ` 0 <= ${x.c} <= 1`)],
-    generals: parts.flatMap(p => p.generals),
-    binaries: parts.flatMap(p => p.binaries),
-  };
-
-  const split = cols => problems.map((_, k) => {
-    const out = {};
-    const end = `__${k}`;
-    for (const [n, v] of Object.entries(cols)) if (n.endsWith(end)) out[n.slice(0, -end.length)] = v;
-    return out;
-  });
-  const changesOf = sols => sols.map((s, k) => (k === 0 ? [] : s.items.filter(it => !sols[k - 1].items.some(p => p.id === it.id))));
-  const evaluate = sols => {
-    const scores = sols.map((s, k) => score(solutionStats(problems[k], s), ctxOf(problems[k], s.items.filter(it => it.passive).map(it => it.passive))));
-    const nChg = changesOf(sols).reduce((t, c) => t + c.length, 0);
-    return { scores, value: scores.reduce((t, v) => t + Math.log(Math.max(v, 1e-9)), 0) - lambda * nChg };
-  };
-  const startCols = sols => {
-    const start = {};
-    sols.forEach((s, k) => { for (const [n, v] of Object.entries(s.cols)) start[`${n}__${k}`] = v; });
-    changesOf(sols).forEach((list, k) => list.forEach(it => { start[`c${it.id}__${k}`] = 1; }));
-    return start;
-  };
-
-  const session = await solver.open(lpText(joint));
-  let best;
-  try {
-    const sols0 = alone.map(a => a.best);
-    best = { sols: sols0, ...evaluate(sols0) };
-    await session.warmStart(startCols(sols0));
-    let upper = Infinity;
-    onProgress({ mode: 'joint', label: 'Paliers ensemble', phase: 2, iter: 0 });
-    for (let iter = 0; iter < (config.maxIterations ?? 14); iter++) {
-      const r = await session.run({ time_limit: 120, mip_rel_gap: 1e-4 });
-      if (!r.feasible) break; // on garde les paliers seuls
-      if (r.optimal) upper = Math.min(upper, r.objective);
-      const sols = split(r.cols).map((cols, k) => ({ ...readSolution(problems[k], cols), cols }));
-      const ev = evaluate(sols);
-      if (ev.value > best.value) best = { sols, ...ev };
-      onProgress({ mode: 'joint', label: 'Paliers ensemble', phase: 2, iter: iter + 1, value: best.scores.at(-1) });
-      if (best.value >= upper - 1e-3) break;
-      const rows = [];
-      sols.forEach((s, k) => {
-        for (const c of makeCuts(problems[k], solutionStats(problems[k], s), s)) {
-          const row = cutRow(c);
-          rows.push({ rhs: row.rhs, terms: Object.fromEntries(Object.entries(row.terms).map(([n, v]) => [`${n}__${k}`, v])) });
-          alone[k].cuts.push(c);
-        }
-      });
-      await session.addCuts(rows);
-      await session.warmStart(startCols(sols));
-    }
-  } finally {
-    session.close();
-  }
+  const sub = await jointKelley(solver, subs, subCuts, lambda, renamed(sols0, subs, toSub.map(m => i => m.get(i))), config, onProgress);
+  subCuts.forEach((cs, k) => cutsOf[k].push(...cs.slice(n0[k]).map(c => mapCut(c, i => toFull[k][i]))));
+  const best = await jointKelley(solver, problems, cutsOf, lambda, renamed(sub.sols, problems, toFull.map(l => i => l[i])), config, onProgress);
 
   // 3. Finitions et résultat de chaque palier
   onProgress({ mode: 'joint', label: 'Paliers ensemble', phase: 3, iter: 0, value: best.scores.at(-1) });
@@ -174,4 +123,97 @@ export async function optimizeLeveling(solver, game, config, onProgress = () => 
     };
   }));
   return { leveling: { ...lv, tiers }, tiers: results, candidates: ids.size };
+}
+
+// Modèle commun des paliers : une copie du modèle de chaque palier (variables suffixées __k) et les
+// variables de changement c_id__k
+function jointModel(problems, cutsOf, lambda) {
+  const parts = problems.map((p, k) => {
+    const s = buildSections(p, cutsOf[k]);
+    return {
+      obj: suffix(s.obj, k), rows: s.rows.map(r => suffix(r, k)), bounds: s.bounds.map(b => suffix(b, k)),
+      generals: s.generals.map(g => `${g}__${k}`), binaries: s.binaries.map(b => `${b}__${k}`),
+    };
+  });
+  const idxOf = problems.map(p => new Map(p.items.map(it => [it.id, it.idx])));
+  const chg = [];
+  for (let k = 1; k < problems.length; k++) {
+    for (const it of problems[k].items) {
+      const prev = idxOf[k - 1].get(it.id);
+      const c = `c${it.id}__${k}`;
+      chg.push({ c, k, id: it.id, row: ` chg${it.id}__${k}: ${c} - x${it.idx}__${k}${prev === undefined ? '' : ` + x${prev}__${k - 1}`} >= 0` });
+    }
+  }
+  return lpText({
+    obj: parts.map(p => p.obj).join('') + chg.map(x => ` - ${lambda.toFixed(9)} ${x.c}`).join(''),
+    rows: [...parts.flatMap(p => p.rows), ...chg.map(x => x.row)],
+    bounds: [...parts.flatMap(p => p.bounds), ...chg.map(x => ` 0 <= ${x.c} <= 1`)],
+    generals: parts.flatMap(p => p.generals),
+    binaries: parts.flatMap(p => p.binaries),
+  });
+}
+
+// Relaxation continue du modèle commun (support : items à choisir dans le modèle restreint)
+async function jointRelaxation(solver, problems, cutsOf, lambda) {
+  const session = await solver.open(jointModel(problems, cutsOf, lambda));
+  try {
+    const r = await session.run({ solve_relaxation: true, time_limit: 20 });
+    return r.optimal ? r : null;
+  } finally {
+    session.close();
+  }
+}
+
+const changesOf = sols => sols.map((s, k) => (k === 0 ? [] : s.items.filter(it => !sols[k - 1].items.some(p => p.id === it.id))));
+
+// Kelley sur le modèle commun ; cutsOf[k] reçoit les nouvelles tangentes du palier k
+async function jointKelley(solver, problems, cutsOf, lambda, sols0, config, onProgress) {
+  const split = cols => problems.map((_, k) => {
+    const out = {};
+    const end = `__${k}`;
+    for (const [n, v] of Object.entries(cols)) if (n.endsWith(end)) out[n.slice(0, -end.length)] = v;
+    return out;
+  });
+  const evaluate = sols => {
+    const scores = sols.map((s, k) => score(solutionStats(problems[k], s), ctxOf(problems[k], s.items.filter(it => it.passive).map(it => it.passive))));
+    const nChg = changesOf(sols).reduce((t, c) => t + c.length, 0);
+    return { scores, value: scores.reduce((t, v) => t + Math.log(Math.max(v, 1e-9)), 0) - lambda * nChg };
+  };
+  const startCols = sols => {
+    const start = {};
+    sols.forEach((s, k) => { for (const [n, v] of Object.entries(s.cols)) start[`${n}__${k}`] = v; });
+    changesOf(sols).forEach((list, k) => list.forEach(it => { start[`c${it.id}__${k}`] = 1; }));
+    return start;
+  };
+
+  const session = await solver.open(jointModel(problems, cutsOf, lambda));
+  try {
+    let best = { sols: sols0, ...evaluate(sols0) };
+    await session.warmStart(startCols(sols0));
+    let upper = Infinity;
+    onProgress({ mode: 'joint', label: 'Paliers ensemble', phase: 2, iter: 0 });
+    for (let iter = 0; iter < (config.maxIterations ?? 14); iter++) {
+      const r = await session.run({ time_limit: 120, mip_rel_gap: 1e-4 });
+      if (!r.feasible) break; // on garde le départ
+      if (r.optimal) upper = Math.min(upper, r.objective);
+      const sols = split(r.cols).map((cols, k) => ({ ...readSolution(problems[k], cols), cols }));
+      const ev = evaluate(sols);
+      if (ev.value > best.value) best = { sols, ...ev };
+      onProgress({ mode: 'joint', label: 'Paliers ensemble', phase: 2, iter: iter + 1, value: best.scores.at(-1) });
+      if (best.value >= upper - 1e-3) break;
+      const rows = [];
+      sols.forEach((s, k) => {
+        for (const c of makeCuts(problems[k], solutionStats(problems[k], s), s)) {
+          const row = cutRow(c);
+          rows.push({ rhs: row.rhs, terms: Object.fromEntries(Object.entries(row.terms).map(([n, v]) => [`${n}__${k}`, v])) });
+          cutsOf[k].push(c);
+        }
+      });
+      await session.addCuts(rows);
+      await session.warmStart(startCols(sols));
+    }
+    return best;
+  } finally {
+    session.close();
+  }
 }
