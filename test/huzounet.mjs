@@ -44,7 +44,7 @@ export function huzounetResult(game, s, { withVita = true } = {}) {
   }
   const points = {};
   for (const [k, v] of Object.entries(s.b)) if (v) points[POINTS[k]] = v;
-  const fm = { pctExoOn: false, overOn: false, transcendance: false, exoPA: true, exoPM: true, exoPO: true };
+  const fm = { pctExoOn: false, overOn: false, transcendance: false, exoPA: true, exoPM: true, exoPO: true, draco: false };
   const build = cfg => ({ config: normalizeConfig(game, cfg), items, points, crit: { mode: 'crit', runs: [] } });
   const base = { breedId: s.cl, level: s.lv, elements: s.elements, fullScroll: true, fm, min: {} };
   const stats = evaluateStuff(game, build(base)).stats;

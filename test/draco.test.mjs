@@ -1,7 +1,11 @@
 // Tests des Dracorunes (src/engine/draco.js) : conversions et copies, sans solveur.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { prepare, normalizeConfig } from '../src/engine/optimize.js';
 import { convertElement, convertEbene, convertRes, dracoCopies, baseIdOf, copyFromId, keptFrom } from '../src/engine/draco.js';
+
+const game = JSON.parse(readFileSync(new URL('../public/game.json', import.meta.url), 'utf8'));
 
 test('Ébène : exemple du devblog', () => {
   assert.deepEqual(convertEbene({ force: 100, doTerre: 10, chance: 50, doEau: 5, vita: 300 }),
@@ -58,4 +62,30 @@ test('copies : métadonnées, jets convertis, pas de doublon ni hors emplacement
 test('Ébène : arithmétique entière (0,7 * 90 flottant donne 62)', () => {
   assert.deepEqual(convertEbene({ force: 90 }), { puissance: 63 });
   assert.deepEqual(convertEbene({ doTerre: 90 }), { do: 63 });
+});
+
+test('prepare : copies présentes, aucune sans Dracorune, exos filtrés', () => {
+  const on = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'] }));
+  const off = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], fm: { draco: false } }));
+  assert.ok(on.items.some(it => it.draco));
+  assert.ok(!off.items.some(it => it.draco));
+  assert.ok(on.items.every(it => it.baseId !== undefined));
+  assert.ok(on.items.filter(it => !it.draco).every(it => it.baseId === it.id));
+  // pas d'exo d'élément absent ni d'over Ébène sur Puissance / dommages
+  for (const it of on.items.filter(i => i.draco)) {
+    for (const k of ['force', 'intel', 'chance', 'agi', 'doTerre', 'doFeu', 'doEau', 'doAir']) if (!(it.st[k] > 0)) assert.equal(it.fmCap[k], undefined, `${it.id} ${k}`);
+    if (it.draco.kind === 'ebene') { assert.equal(it.fmCap.puissance, undefined); assert.equal(it.fmCap.do, undefined); }
+  }
+});
+test('prepare : copie imposée régénérée même hors élément joué', () => {
+  const some = game.items.find(it => it.s === 'bottes' && it.st.force > 0 && !it.st.agi && !it.st.doAir);
+  const id = `${some.id}_e_terre_air`;
+  const p = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], forced: [id] }));
+  assert.ok(p.items.some(it => it.id === id));
+  const q = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], forced: [id], fm: { draco: false } }));
+  assert.ok(q.items.some(it => it.id === id), 'même sans Dracorune');
+});
+test('normalizeConfig : dracoMax à 0 sans Dracorune', () => {
+  assert.equal(normalizeConfig(game, { fm: { draco: false } }).fm.dracoMax, 0);
+  assert.equal(normalizeConfig(game, {}).fm.dracoMax, 2);
 });

@@ -13,6 +13,7 @@ import { parseCriteria, checkCriteria } from './criteria.js';
 import { classSpells, elementSpells, score, elementScores, paFactor, SPELL_RULES, pveTarget, simTarget, DEFAULT_AOE } from './damage.js';
 import { turnDamage } from './rotation.js';
 import { PASSIVES } from './passives.js';
+import { dracoCopies, copyFromId, baseIdOf, isForced } from './draco.js';
 
 export const DEFAULT_CONFIG = {
   breedId: 7,
@@ -27,7 +28,9 @@ export const DEFAULT_CONFIG = {
   //   overBudget : poids max d'un over (ou exo léger de stat) sur une ligne, 0 = interdit
   //   transcendance : runes de transcendance (verrouillent l'item)
   //   pctExoOn / overOn : finition autorisée ou non (pctExo / overBudget = valeur max)
-  fm: { pctExoOn: true, pctExo: 1, overOn: true, overBudget: 20, exoPA: true, exoPM: true, exoPO: false, transcendance: true },
+  fm: { pctExoOn: true, pctExo: 1, overOn: true, overBudget: 20, exoPA: true, exoPM: true, exoPO: false, transcendance: true,
+    // Dracorunes (3.8) : draco = copies converties candidates, dracoMax = nombre de runes par stuff
+    draco: true, dracoMax: 2 },
   rollQuality: 1, // 1 = jets parfaits, 0.95, 0.85…
   // 'auto' : compare 100 % critique et sans critique ; 'crit' ; 'noncrit'
   critMode: 'auto',
@@ -111,7 +114,7 @@ export function prepare(game, cfg) {
   const keys = relevantKeys(cfg);
   const fmable = fmKeys(cfg);
   const banned = new Set(cfg.banned);
-  const forced = new Set(cfg.forced);
+  const forcedBase = new Set(cfg.forced.map(baseIdOf)); // un objet de base est gardé si lui ou une de ses copies est imposé
   const keep = new Set(cfg.keepIds || []); // gardés malgré l'élagage (mode leveling)
   const w = game.runeWeight;
 
@@ -120,18 +123,36 @@ export function prepare(game, cfg) {
     .filter(([, s]) => s.b.some(b => Object.keys(b).some(k => keys.has(k)))).map(([id]) => Number(id)));
 
   let items = game.items.filter(it => !banned.has(it.id) && it.l <= cfg.level
-    && (forced.has(it.id) || it.l >= cfg.minLevel || it.s === 'dofus'));
+    && (forcedBase.has(it.id) || it.l >= cfg.minLevel || it.s === 'dofus'));
   items = items.map(it => {
-    const crit = parseCriteria(it.c);
     // Qualité des jets : 1 = jets parfaits, sinon min + q × (max − min)
     const st = { ...it.st };
     if (cfg.rollQuality < 1) for (const [k, [lo, hi]] of Object.entries(it.r || {})) st[k] -= Math.round((1 - cfg.rollQuality) * (hi - lo));
+    return { ...it, st, baseId: it.id };
+  });
+  // Dracorunes : copies converties, après le roulage des jets et avant la forgemagie ; une copie
+  // imposée (cfg.forced) est toujours régénérée, même sans Dracorune ou hors des éléments joués
+  items = items.flatMap(it => {
+    const copies = cfg.fm.dracoMax > 0 ? dracoCopies(it, cfg) : [];
+    for (const id of cfg.forced) {
+      if (typeof id !== 'string' || baseIdOf(id) !== it.id || copies.some(c => c.id === id)) continue;
+      const c = copyFromId(it, id);
+      if (c) copies.push(c);
+    }
+    return [it, ...copies];
+  });
+  items = items.map(it => {
+    const crit = parseCriteria(it.c);
+    const st = it.st;
     const fmCap = {}, fmKind = {};
     if (FM_SLOTS.has(it.s)) {
       for (const k of keys) {
         if (!w[k] || !fmable.has(k)) continue;
         const nat = st[k] || 0;
         if (nat < 0) continue;
+        // copie : pas d'exo sur un élément absent, ni sur Puissance / dommages pour l'Ébène
+        if (it.draco && nat === 0 && (CARACS.includes(k) || k.startsWith('do') && k !== 'do' && k !== 'doCrit')) continue;
+        if (it.draco?.kind === 'ebene' && (k === 'puissance' || k === 'do')) continue;
         let cap = 0, kind;
         if (SINGLE_EXO.includes(k)) { cap = nat === 0 && cfg.fm['exo' + k.toUpperCase()] ? 1 : 0; kind = 'heavy'; }
         else if (PCT_KEYS.includes(k)) { cap = Math.min(cfg.fm.pctExo, lineCap(w[k], nat) - nat); kind = 'pct'; }
@@ -141,12 +162,12 @@ export function prepare(game, cfg) {
       // l'exo PM du Gelano PA PM est imposé, même si l'exo PM n'est pas coché
       if (cfg.gelanoPaPm && it.id === GELANO) { fmCap.pm = 1; fmKind.pm = 'heavy'; }
     }
-    return { ...it, st, crit, fmCap, fmKind, passive: it.p && passiveMatters(it.p) ? it.p : 0 };
+    return { ...it, crit, fmCap, fmKind, passive: it.p && passiveMatters(it.p) ? it.p : 0 };
   });
 
   // Élagage : un item « simple » dominé par un autre du même emplacement sur toutes les stats utiles
-  const simple = it => !it.crit && !it.passive && !(it.set && usefulSet.has(it.set)) && !forced.has(it.id) && !keep.has(it.id);
-  const useful = it => it.passive || forced.has(it.id) || keep.has(it.id) || (it.set && usefulSet.has(it.set)) ||
+  const simple = it => !it.crit && !it.passive && !(it.set && usefulSet.has(it.set)) && !isForced(cfg, it) && !keep.has(it.id) && !keep.has(it.baseId);
+  const useful = it => it.passive || isForced(cfg, it) || keep.has(it.id) || keep.has(it.baseId) || (it.set && usefulSet.has(it.set)) ||
     Object.entries(it.st).some(([k, v]) => keys.has(k) && v > 0) || Object.keys(it.fmCap).length > 0;
   items = items.filter(useful);
   const bySlot = {};
@@ -819,7 +840,7 @@ export function pruneTopK(problem, startStats, K) {
   for (const it of problem.items) (bySlot[it.s] ||= []).push(it);
   for (const list of Object.values(bySlot)) {
     for (const w of dirs) [...list].sort((a, b) => lin(b, w) - lin(a, w)).slice(0, K).forEach(it => keep.add(it.id));
-    list.filter(it => it.passive || it.s === 'dofus' || problem.cfg.forced.includes(it.id)).forEach(it => keep.add(it.id));
+    list.filter(it => it.passive || it.s === 'dofus' || isForced(problem.cfg, it)).forEach(it => keep.add(it.id));
   }
   return rebuildProblem(problem, problem.items.filter(it => keep.has(it.id)));
 }
@@ -1012,7 +1033,7 @@ async function warmupSub(solver, full, cuts, lp, support, onProgress) {
   for (const [slot, list] of Object.entries(bySlot)) {
     [...list].sort((a, b) => bound(b) - bound(a) || a.idx - b.idx).slice(0, SUB_TOP * SLOT_LIMIT[slot]).forEach(it => keep.add(it.idx));
   }
-  for (const it of full.items) if (full.cfg.forced.includes(it.id)) keep.add(it.idx);
+  for (const it of full.items) if (isForced(full.cfg, it)) keep.add(it.idx);
   // et quelques items par direction (PA, PM, critique…) pour que les minimums restent atteignables ;
   // si le sous-problème n'a pas de solution, on l'élargit (élagage de la phase 1)
   for (const K of [SUB_DIR_K, PRUNE_K]) {
@@ -1185,6 +1206,7 @@ export function normalizeConfig(game, config) {
   // une finition décochée = valeur max à 0 (le moteur ne la propose pas)
   if (!cfg.fm.pctExoOn) cfg.fm.pctExo = 0;
   if (!cfg.fm.overOn) cfg.fm.overBudget = 0;
+  if (!cfg.fm.draco) cfg.fm.dracoMax = 0;
   if (!cfg.elements.length) throw new Error('Choisis au moins un élément.');
   // minimums au-delà du plafond du jeu (12 PA, 6 PM, 6 PO) : ramenés au plafond
   for (const [k, cap] of Object.entries(STAT_CAP)) if (cfg.min[k] > cap) cfg.min[k] = cap;
