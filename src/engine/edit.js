@@ -50,7 +50,7 @@ export function evaluateStuff(game, r, lost = []) {
     elementScores: withPa(elementScores(m.stats, m.ctx), m.ctx, m.stats),
     ctx: { ...r.ctx, passives: m.passives },
     fmComparison: fmComparison({ ...base, mode: parseCritMode(r.crit.mode).mode }, m.stats, m.passives),
-    exoNotes: exoNotes(r.config, m.stats, perItem),
+    exoNotes: exoNotes(r.config, m.stats, perItem, r.items),
     violations,
     unmetConditions: r.items.filter(it => !checkCriteria(parseCriteria(it.c), m.stats)).map(it => it.n),
     issues: issuesOf(r, r.items, m.stats, lost),
@@ -77,7 +77,9 @@ export function placeItem(game, r, index, gi) {
     if (FM_SLOTS.has(gi.s) && rune && gi.l >= rune.l) trans = old.trans;
     else lost.push(`${gi.n} : transcendance ${old.trans.n} impossible`);
   }
-  const item = { id: gi.id, n: gi.n, s: gi.s, l: gi.l, img: gi.img, set: gi.set, st, r: gi.r, c: gi.c, passive: gi.p || 0, fm, trans };
+  // un objet posé à la main est l'original : la Dracorune de l'ancien est retirée
+  if (old.draco) lost.push(`${gi.n} : Dracorune ${old.draco.rune} retirée`);
+  const item = { id: gi.id, baseId: gi.id, n: gi.n, s: gi.s, l: gi.l, img: gi.img, set: gi.set, st, r: gi.r, c: gi.c, passive: gi.p || 0, fm, trans };
   return { item, lost };
 }
 
@@ -89,13 +91,13 @@ export function alternatives(game, r, index) {
   const base = problemBase(game, r.config);
   const ref = measure(base, r, r.items).score;
   const banned = new Set(r.config.banned);
-  const worn = new Set(r.items.filter((_, i) => i !== index).map(it => it.id));
+  const worn = new Set(r.items.filter((_, i) => i !== index).map(it => it.baseId ?? it.id));
   return game.items.filter(gi => gi.s === cur.s && gi.l <= r.config.level && !banned.has(gi.id)).map(gi => {
     const { item, lost } = placeItem(game, r, index, gi);
     const items = r.items.map((it, i) => (i === index ? item : it));
     const m = measure(base, r, items);
     return {
-      id: gi.id, n: gi.n, l: gi.l, img: gi.img, current: gi.id === cur.id, worn: worn.has(gi.id),
+      id: gi.id, n: gi.n, l: gi.l, img: gi.img, current: gi.id === (cur.baseId ?? cur.id), worn: worn.has(gi.id),
       score: m.score, pct: ref > 0 ? (100 * (m.score - ref)) / ref : 0, issues: issuesOf(r, items, m.stats, lost),
     };
   }).sort((a, b) => a.worn - b.worn || b.score - a.score);

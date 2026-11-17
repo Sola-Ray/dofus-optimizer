@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import highsLoader from 'highs';
-import { prepare, normalizeConfig, buildSections, optimize } from '../src/engine/optimize.js';
+import { prepare, normalizeConfig, buildSections, optimize, refinish, exoNotes } from '../src/engine/optimize.js';
+import { placeItem, alternatives } from '../src/engine/edit.js';
 import { createSession } from '../src/engine/session.js';
 import { convertElement, convertEbene, convertRes, dracoCopies, baseIdOf, copyFromId, keptFrom } from '../src/engine/draco.js';
 
@@ -115,4 +116,43 @@ test('optimiseur : au plus N Dracorunes, jamais deux versions du même objet', {
   assert.ok(r.items.filter(it => it.draco).length <= 1);
   const bases = r.items.map(it => it.baseId);
   assert.equal(new Set(bases).size, bases.length);
+});
+
+test('objet imposé par son id de base et par sa copie : une seule ligne, sur la copie', () => {
+  const p0 = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], fm: { dracoMax: 1 } }));
+  const copy = p0.items.find(it => it.draco);
+  const p = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], forced: [copy.baseId, copy.id] }));
+  const rows = buildSections({ ...p, mode: 'crit' }, []).rows.filter(r => r.startsWith(' force_'));
+  const target = p.items.find(it => it.id === copy.id);
+  assert.deepEqual(rows.filter(r => r.includes(`x${target.idx}`)), [` force_${target.idx}: + x${target.idx} = 1`]);
+  const same = p.items.filter(it => it.baseId === copy.baseId).map(it => `x${it.idx}`);
+  assert.equal(rows.filter(r => same.some(v => r.includes(` + ${v} `))).length, 1);
+});
+test('recalcul de la FM : la copie draconisée reste telle quelle', { timeout: 300_000 }, async () => {
+  const some = game.items.find(it => it.s === 'bottes' && it.st.force > 0 && !it.st.intel && !it.st.doFeu && it.l <= 200);
+  const id = `${some.id}_e_terre_feu`;
+  const r = await optimize(solver, game, { breedId: 7, elements: ['feu'], critMode: 'crit', maxIterations: 3, forced: [id], fm: { dracoMax: 1 } });
+  const copy = r.items.find(it => it.draco);
+  assert.ok(copy, 'le stuff de test pose une Dracorune');
+  const again = await refinish(solver, game, r);
+  assert.deepEqual(again.items.find(it => it.id === copy.id)?.draco, copy.draco);
+});
+test('remplacement manuel : la rune est retirée et signalée', () => {
+  const gi = game.items.find(it => it.s === 'bottes' && it.st.force > 0 && !it.st.intel && !it.st.doFeu);
+  const config = normalizeConfig(game, { breedId: 7, elements: ['feu'] });
+  const fakeResult = { config, items: [copyFromId(gi, `${gi.id}_e_terre_feu`)] };
+  fakeResult.items[0].fm = {}; fakeResult.items[0].trans = null;
+  const { item, lost } = placeItem(game, fakeResult, 0, gi);
+  assert.equal(item.draco, undefined);
+  assert.equal(item.baseId, gi.id);
+  assert.ok(lost.some(t => t.includes('Dracorune')));
+});
+test('notes : Dracorunes posées, plafond atteint, aucune', () => {
+  const cfg = normalizeConfig(game, { breedId: 7, elements: ['feu'], fm: { dracoMax: 2 } });
+  const draco = { rune: 'x', kind: 'element', from: 'terre', to: 'feu' };
+  const note = items => exoNotes(cfg, {}, {}, items).find(n => n.k === 'draco');
+  assert.equal(note([{ draco }]).text, '1 Dracorune posée sur 2 autorisées.');
+  assert.match(note([{ draco }, { draco }]).text, /2 Dracorunes posées sur 2 autorisées, plafond atteint : une de plus rapporterait peut-être plus/);
+  assert.equal(note([{}]).text, 'Aucune Dracorune : aucun objet converti ne rapporte plus que les objets choisis.');
+  assert.equal(exoNotes(normalizeConfig(game, { fm: { draco: false } }), {}, {}, []).some(n => n.k === 'draco'), false);
 });

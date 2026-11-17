@@ -430,7 +430,9 @@ export function buildSections(problem, cuts) {
   const forcedCopies = new Set(cfg.forced.filter(id => copies.some(c => c.id === id)));
   if (copies.length) rows.push(` dmax:${copies.map(c => ` + x${c.idx}`).join('')} <= ${Math.max(cfg.fm.dracoMax || 0, forcedCopies.size)}`);
   // objet imposé : une copie précise, ou, par son id de base, une version au choix
+  // (un id de base est ignoré si l'une de ses copies est aussi imposée : recalcul de la FM)
   for (const id of cfg.forced) {
+    if (copies.some(c => c.baseId === id && forcedCopies.has(c.id))) continue;
     const copy = copies.find(c => c.id === id);
     const vs = copy ? [copy] : (versions[id] || []);
     if (vs.length) rows.push(` force_${vs[0].idx}:${vs.map(v => ` + x${v.idx}`).join('')} = 1`);
@@ -1187,7 +1189,7 @@ function improveFinishes(problem, best, finish, ctx) {
 // Pourquoi chaque exo PA / PM / PO coché est utilisé ou non. Un exo coché n'est jamais imposé :
 // le moteur ne le pose que s'il sert un minimum demandé ou, pour les PA, s'il rapporte plus de
 // dégâts par tour (courbe des PA) ; sinon une autre finition rapporte plus.
-export function exoNotes(cfg, stats, perItem) {
+export function exoNotes(cfg, stats, perItem, items = []) {
   const notes = [];
   if (cfg.gelanoPaPm) notes.push({ k: 'pm', used: true, text: 'Exo PM utilisé : imposé sur le Gelano PA PM.' });
   for (const k of SINGLE_EXO) {
@@ -1209,6 +1211,14 @@ export function exoNotes(cfg, stats, perItem) {
         ? `Exo ${K} non utilisé : ton minimum de ${min} ${K} est atteint sans lui (${have}), et d'autres finitions rapportent plus de dégâts.`
         : `Exo ${K} non utilisé : sans minimum de ${K} demandé, il n'augmente pas les dégâts ; d'autres finitions rapportent plus.` });
     }
+  }
+  if (cfg.fm.draco) {
+    const n = items.filter(it => it.draco).length;
+    const max = cfg.fm.dracoMax || 0;
+    const s = k => (k > 1 ? 's' : '');
+    notes.push({ k: 'draco', used: n > 0, text: n === 0
+      ? 'Aucune Dracorune : aucun objet converti ne rapporte plus que les objets choisis.'
+      : `${n} Dracorune${s(n)} posée${s(n)} sur ${max} autorisée${s(max)}${n >= max ? ', plafond atteint : une de plus rapporterait peut-être plus' : ''}.` });
   }
   return notes;
 }
@@ -1297,7 +1307,7 @@ export function buildResult(cfg, chosen, runs, failed = null) {
       failed,
     },
     fmComparison: fmComparison(problem, stats, passives),
-    exoNotes: exoNotes(cfg, stats, perItem),
+    exoNotes: exoNotes(cfg, stats, perItem, final.items),
     violations,
     unmetConditions: unmet,
     candidates: problem.items.length,
