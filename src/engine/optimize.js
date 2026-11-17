@@ -841,12 +841,13 @@ export const cutRow = c => ({
 // approché dès le départ. Renvoie le dernier LP résolu : relaxation du modèle courant (qui n'a que
 // plus de coupes), sa borne et ses coûts réduits y restent valables.
 const RELAX_ITERS = 12;
-async function relaxedCuts(session, problem, cuts) {
+async function relaxedCuts(session, problem, cuts, support = null) {
   let prev = Infinity, last = null;
   for (let i = 0; i < RELAX_ITERS; i++) {
     const r = await session.run({ solve_relaxation: true, time_limit: 20 });
     if (!r.optimal) break;
     last = r;
+    if (support) for (const it of problem.items) if ((r.cols[`x${it.idx}`]?.Primal ?? 0) > 1e-6) support.add(it.idx);
     // arrêt quand le LP ne bouge plus (les passifs fractionnaires gardent un petit écart)
     if (prev - r.objective < 1e-4) break;
     prev = r.objective;
@@ -905,11 +906,25 @@ async function fixByReducedCost(session, problem, lp, start) {
 // fast : pré-boucle sur la relaxation continue, points de départ ajustés aux coupes et, avec un départ,
 // fixation par coûts réduits (le mode leveling s'en passe : son modèle commun est construit sur les
 // coupes des paliers seuls, mesuré plus lent avec les coupes de la relaxation).
-export async function kelley(solver, problem, cuts, start, onProgress, phase, fast = false) {
+// warmup(lp, support) : appelé après la pré-boucle, renvoie un départ et des tangentes trouvés sur un
+// sous-problème (warmupSub) ; la relaxation est refaite avec ces tangentes avant la fixation.
+export async function kelley(solver, problem, cuts, start, onProgress, phase, fast = false, warmup = null) {
   const session = await solver.open(buildLP(problem, cuts));
   try {
-    onProgress({ mode: problem.runName ?? problem.mode, phase, iter: 0, items: problem.items.length });
-    const lp = fast ? await relaxedCuts(session, problem, cuts) : null;
+    const begin = () => onProgress({ mode: problem.runName ?? problem.mode, phase, iter: 0, items: problem.items.length });
+    if (!warmup) begin();
+    const support = warmup ? new Set() : null;
+    let lp = fast ? await relaxedCuts(session, problem, cuts, support) : null;
+    if (warmup) {
+      const w = await warmup(lp, support);
+      if (w) {
+        start = w.start;
+        cuts.push(...w.cuts);
+        await session.addCuts(w.cuts.map(cutRow));
+        lp = (await relaxedCuts(session, problem, cuts)) || lp;
+      }
+      begin();
+    }
     let fixed = [], outside = -Infinity;
     if (start && fast) {
       start = fitStart(start, cuts);
@@ -972,6 +987,52 @@ export function startCuts(problem, startStats) {
   return cuts;
 }
 
+// Coupes et solution d'un sous-problème (items de sub) renommées vers le problème complet
+export const mapCut = (c, mapIdx) => ({ ...c, h: Object.fromEntries(Object.entries(c.h).map(([i, h]) => [mapIdx(+i), h]).filter(([i]) => i !== undefined)) });
+export function mapStart(cols, mapIdx, fullSets) {
+  const start = {};
+  for (const [name, v] of Object.entries(cols)) {
+    const m = /^(x|e|ov|pe|tr|g)(\d+)(.*)$/.exec(name);
+    start[m ? `${m[1]}${mapIdx(+m[2])}${m[3]}` : name] = v;
+  }
+  for (const s of fullSets) if (!Object.keys(start).some(k => k.startsWith(`y${s.id}_`))) start[`y${s.id}_0`] = 1;
+  return start;
+}
+
+// Sous-problème guidé par la relaxation continue : items du support du LP, plus par emplacement les
+// meilleurs selon la borne z* + d(x). Petit, donc ses MIP sont rapides : il donne au modèle complet
+// un départ presque optimal et les tangentes autour de l'optimum.
+const SUB_TOP = 8, SUB_DIR_K = 8;
+async function warmupSub(solver, full, cuts, lp, support, onProgress) {
+  if (!lp) return null;
+  const keep = new Set(support);
+  const bySlot = {};
+  for (const it of full.items) (bySlot[it.s] ||= []).push(it);
+  const bound = it => lp.objective + (lp.reduced[`x${it.idx}`] || 0);
+  for (const [slot, list] of Object.entries(bySlot)) {
+    [...list].sort((a, b) => bound(b) - bound(a) || a.idx - b.idx).slice(0, SUB_TOP * SLOT_LIMIT[slot]).forEach(it => keep.add(it.idx));
+  }
+  for (const it of full.items) if (full.cfg.forced.includes(it.id)) keep.add(it.idx);
+  // et quelques items par direction (PA, PM, critique…) pour que les minimums restent atteignables ;
+  // si le sous-problème n'a pas de solution, on l'élargit (élagage de la phase 1)
+  for (const K of [SUB_DIR_K, PRUNE_K]) {
+    const ids = new Set(pruneTopK(full, startStatsOf(full), K).items.map(it => it.id));
+    const chosen = full.items.filter(it => keep.has(it.idx) || ids.has(it.id));
+    const sub = rebuildProblem(full, chosen);
+    const toFull = chosen.map(it => it.idx);
+    const toSub = new Map(toFull.map((i, j) => [i, j]));
+    const subCuts = cuts.map(c => mapCut(c, i => toSub.get(i)));
+    const n0 = subCuts.length;
+    try {
+      const best = await kelley(solver, sub, subCuts, null, onProgress, 1, true);
+      return { start: mapStart(best.cols, i => toFull[i], full.sets), cuts: subCuts.slice(n0).map(c => mapCut(c, i => toFull[i])) };
+    } catch {
+      // pas de solution dans le sous-problème : on réessaie plus large
+    }
+  }
+  return null;
+}
+
 async function solveMode(solver, game, cfg, mode, onProgress, name = mode) {
   const full = prepare(game, cfg);
   full.setsById = game.sets;
@@ -980,29 +1041,22 @@ async function solveMode(solver, game, cfg, mode, onProgress, name = mode) {
   full.tight = true; // formulation renforcée (voir buildSections)
   const startStats = startStatsOf(full);
 
-  // Phase 1 : items élagués. Phase 2 : tous les items, en partant de la solution de la phase 1.
-  const p1 = full.items.length > 600 ? pruneTopK(full, startStats, PRUNE_K) : full;
-  const cuts = startCuts(p1, startStats);
-  let best = await kelley(solver, p1, cuts, null, onProgress, 1, true);
-  let problem = p1;
-  if (p1 !== full) {
-    const toFull = {};
-    for (const it of full.items) toFull[it.id] = it.idx;
-    const mapIdx = i => toFull[p1.items[i].id];
-    const fullCuts = cuts.map(c => ({ g: c.g, rhs: c.rhs, h: Object.fromEntries(Object.entries(c.h).map(([i, h]) => [mapIdx(+i), h])) }));
-    // Solution de départ renommée vers les indices du modèle complet ; les panoplies absentes à 0 item
-    const start = {};
-    for (const [name, v] of Object.entries(best.cols)) {
-      const m = /^(x|e|ov|pe|tr|g)(\d+)(.*)$/.exec(name);
-      start[m ? `${m[1]}${mapIdx(+m[2])}${m[3]}` : name] = v;
-    }
-    for (const s of full.sets) if (!Object.keys(start).some(k => k.startsWith(`y${s.id}_`))) start[`y${s.id}_0`] = 1;
-    best = await kelley(solver, full, fullCuts, start, onProgress, 2, true);
-    problem = full;
+  // 1. Kelley sur la relaxation continue du modèle élagué (LP rapides) : tangentes autour de l'optimum
+  //    continu, renommées vers le modèle complet.
+  let cuts = startCuts(full, startStats);
+  if (full.items.length > 600) {
+    const p1 = pruneTopK(full, startStats, PRUNE_K);
+    const c1 = startCuts(p1, startStats);
+    const session = await solver.open(buildLP(p1, c1));
+    try { await relaxedCuts(session, p1, c1); } finally { session.close(); }
+    const toFull = new Map(full.items.map(it => [it.id, it.idx]));
+    cuts = c1.map(c => mapCut(c, i => toFull.get(p1.items[i].id)));
   }
-
-  onProgress({ mode: name, phase: 3, iter: 0, value: best.value, items: problem.items.length });
-  return finalize(solver, problem, best);
+  // 2. Modèle complet : relaxation, petit sous-problème guidé par elle (départ et tangentes), fixation
+  //    par coûts réduits, puis MIP jusqu'à convergence.
+  const best = await kelley(solver, full, cuts, null, onProgress, 2, true, (lp, support) => warmupSub(solver, full, cuts, lp, support, onProgress));
+  onProgress({ mode: name, phase: 3, iter: 0, value: best.value, items: full.items.length });
+  return finalize(solver, full, best);
 }
 
 // Dégâts par élément affichés : multipliés par la valeur des PA du stuff, comme score
