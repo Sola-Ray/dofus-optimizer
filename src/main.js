@@ -5,7 +5,8 @@ import { simulateSpell, classSpells, passivePoison, pveTarget, simTarget, DEFAUL
 import { turnDamage, equippedWeapon } from './engine/rotation.js';
 import { PASSIVES } from './engine/passives.js';
 import { evaluateStuff, placeItem, alternatives } from './engine/edit.js';
-import { STAT_LABEL, ELEMENTS, STAT_CAP, totalStat } from './engine/rules.js';
+import { STAT_LABEL, ELEMENTS, STAT_CAP, ELEMENT_RES, totalStat } from './engine/rules.js';
+import { DRACO_ELEMENTS } from './engine/draco.js';
 
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -119,7 +120,8 @@ function addTier(level) {
 
 function renderConfig() {
   const breeds = [...game.breeds].sort((a, b) => a.n.localeCompare(b.n));
-  const itemName = id => game.items.find(i => i.id === id)?.n || id;
+  // les ids de copies draconisées sont des chaînes « 1234_e_terre_feu »
+  const itemName = id => game.items.find(i => i.id === parseInt(id))?.n || id;
   const lv = config.mode === 'leveling';
   $('#config').innerHTML = `
     <section>
@@ -180,10 +182,14 @@ function renderConfig() {
         <label class="check"><input type="checkbox" data-fm="overOn" ${config.fm.overOn ? 'checked' : ''}>Over / exo de stat, jusqu'à</label>
         <select id="overBudget" aria-label="Poids maximum de l'over">${[10, 20, 30, 50].map(v => `<option value="${v}" ${v === config.fm.overBudget ? 'selected' : ''}>poids ${v}</option>`).join('')}</select>
       </div>
+      <div class="opt">
+        <label class="check"><input type="checkbox" data-fm="draco" ${config.fm.draco ? 'checked' : ''}>Dracorunes, jusqu'à</label>
+        <select id="dracoMax" aria-label="Nombre maximum de Dracorunes">${[1, 2, 3, 4, 6].map(v => `<option value="${v}" ${v === config.fm.dracoMax ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      </div>
       <div class="chips">
         ${['PA', 'PM', 'PO'].map(k => `<label class="chip"><input type="checkbox" data-fm="exo${k}" ${config.fm['exo' + k] ? 'checked' : ''}>Exo ${k}</label>`).join('')}
       </div>
-      <p class="hint">Un seul exo PA, PM et PO compte sur l'ensemble du stuff. Une transcendance verrouille l'item.</p>
+      <p class="hint">Un seul exo PA, PM et PO compte sur l'ensemble du stuff. Une transcendance verrouille l'item. Une Dracorune convertit l'élément d'un objet et le verrouille.</p>
       <label class="field">Qualité des jets des items
         <select id="rollQuality">${[[1, '100 %'], [0.95, '95 %'], [0.85, '85 %']].map(([v, l]) => `<option value="${v}" ${v === config.rollQuality ? 'selected' : ''}>${l}</option>`).join('')}</select>
       </label>
@@ -249,6 +255,7 @@ function onConfigChange(e) {
   else if (t.id === 'scroll') config.fullScroll = t.checked;
   else if (t.id === 'gelano') config.gelanoPaPm = t.checked;
   else if (t.id === 'pctExo') config.fm.pctExo = Number(t.value);
+  else if (t.id === 'dracoMax') config.fm.dracoMax = Number(t.value);
   else if (t.id === 'overBudget') config.fm.overBudget = Number(t.value);
   else if (t.id === 'rollQuality') config.rollQuality = Number(t.value);
   else if (t.dataset.fm) config.fm[t.dataset.fm] = t.checked;
@@ -291,10 +298,10 @@ function bindConfig() {
   $('#forceBtn').onclick = () => pick('forced');
   $('#banBtn').onclick = () => pick('banned');
   root.querySelectorAll('[data-unforce]').forEach(b => b.onclick = () => {
-    config.forced = config.forced.filter(id => id !== Number(b.dataset.unforce)); saveConfig(); renderConfig();
+    config.forced = config.forced.filter(id => String(id) !== b.dataset.unforce); saveConfig(); renderConfig();
   });
   root.querySelectorAll('[data-unban]').forEach(b => b.onclick = () => {
-    config.banned = config.banned.filter(id => id !== Number(b.dataset.unban)); saveConfig(); renderConfig();
+    config.banned = config.banned.filter(id => String(id) !== b.dataset.unban); saveConfig(); renderConfig();
   });
   if ($('#addTier')) $('#addTier').onclick = () => addTier(Math.min(200, (config.leveling.tiers.at(-1)?.level ?? 0) + 20));
   root.querySelectorAll('[data-addtier]').forEach(b => b.onclick = () => addTier(Number(b.dataset.addtier)));
@@ -459,9 +466,16 @@ function conditionText(c) {
   }).join(' et ')).join(' ou ');
 }
 
+// Conversion d'une Dracorune : « Force → Agilité », « Éléments → Puissance et Dommages »
+function dracoText(d) {
+  if (d.kind === 'ebene') return 'Éléments → Puissance et Dommages';
+  if (d.kind === 'ivoire') return `${STAT_LABEL[ELEMENT_RES[d.from]]} → ${STAT_LABEL[ELEMENT_RES[d.to]]}`;
+  return `${STAT_LABEL[DRACO_ELEMENTS[d.from][0]]} → ${STAT_LABEL[DRACO_ELEMENTS[d.to][0]]}`;
+}
+
 // Fiche complète façon infobulle du jeu
 function itemSheet(it) {
-  const g = game.items.find(i => i.id === it.id) || {};
+  const g = game.items.find(i => i.id === (it.baseId ?? it.id)) || {};
   const sec = (title, body) => `<div class="sheet-sec"><h4>${title}</h4>${body}</div>`;
   const w = g.w;
   const weapon = w ? sec('Effets de l\'arme', `
@@ -475,6 +489,7 @@ function itemSheet(it) {
     ${passive}
     ${Object.keys(it.fm).length ? sec('Forgemagie', `<ul class="lines fm">${statLines(it.fm, 'fm')}</ul>`) : ''}
     ${it.trans ? sec(`Transcendance · ${esc(it.trans.n)}`, `<ul class="lines fm">${statLines({ [it.trans.k]: it.trans.v }, 'fm')}<li class="locked">Empêche les futures forgemagies</li></ul>`) : ''}
+    ${it.draco ? sec(`Dracorune${it.draco.rune ? ` · ${esc(it.draco.rune)}` : ''}`, `<ul class="lines fm"><li>${esc(dracoText(it.draco))}</li><li class="locked">Empêche les futures forgemagies</li></ul>`) : ''}
     ${it.c ? sec('Conditions', `<p class="cond">${esc(conditionText(it.c))}</p>`) : ''}
     ${g.d ? `<details class="desc-item"><summary>Description</summary><p>${esc(g.d)}</p></details>` : ''}`;
 }
