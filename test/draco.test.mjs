@@ -55,3 +55,7 @@ test('copies : métadonnées, jets convertis, pas de doublon ni hors emplacement
   const sts = dracoCopies(dup, { elements: ['air', 'eau'], min: {} }).map(x => JSON.stringify(x.st));
   assert.equal(new Set(sts).size, sts.length);
 });
+test('Ébène : arithmétique entière (0,7 * 90 flottant donne 62)', () => {
+  assert.deepEqual(convertEbene({ force: 90 }), { puissance: 63 });
+  assert.deepEqual(convertEbene({ doTerre: 90 }), { do: 63 });
+});

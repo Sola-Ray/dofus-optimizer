@@ -9,7 +9,7 @@ export const DRACO_RES = ['feu', 'eau', 'terre', 'air', 'neutre'];
 export const DRACO_RUNES = { air: 'Émeraude', ebene: 'Ébène', ivoire: 'Ivoire' };
 
 const DO_KEYS = ['doTerre', 'doFeu', 'doEau', 'doAir'];
-const EBENE_RATE = 0.7; // Puissance et dommages = 70 % du plus haut (arrondi à l'entier inférieur, à vérifier en jeu)
+const EBENE_PCT = 70; // Puissance et dommages = 70 % du plus haut, en entiers (0,7 * 90 flottant donne 62) ; arrondi inférieur à vérifier en jeu
 
 const has = (st, k) => (st[k] || 0) !== 0;
 const clean = o => { for (const k of Object.keys(o)) if (!o[k]) delete o[k]; return o; };
@@ -31,7 +31,7 @@ const resPairs = (from, to) => [[ELEMENT_RES[from], ELEMENT_RES[to]], [ELEMENT_R
 function ebeneKeys(o) {
   const out = { ...o };
   const best = keys => Math.max(0, ...keys.map(k => out[k] > 0 ? out[k] : 0));
-  const pu = Math.floor(EBENE_RATE * best(CARACS)), dom = Math.floor(EBENE_RATE * best(DO_KEYS));
+  const pu = Math.floor(best(CARACS) * EBENE_PCT / 100), dom = Math.floor(best(DO_KEYS) * EBENE_PCT / 100);
   for (const k of [...CARACS, ...DO_KEYS]) if (out[k] > 0) delete out[k];
   if (pu) out.puissance = (out.puissance || 0) + pu;
   if (dom) out.do = (out.do || 0) + dom;
