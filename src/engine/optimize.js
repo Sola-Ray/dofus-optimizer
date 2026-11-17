@@ -420,7 +420,21 @@ export function buildSections(problem, cuts) {
   const prys = items.filter(it => it.t === 217).map(it => it.idx);
   if (prys.length > 1) rows.push(` prysma:${prys.map(i => ` + x${i}`).join('')} <= 1`);
   for (const it of items) binaries.push(`x${it.idx}`);
-  for (const id of cfg.forced) { const it = items.find(i => i.id === id); if (it) rows.push(` force_${it.idx}: x${it.idx} = 1`); }
+  // Dracorunes : une seule version (original ou copie) par objet, au plus dracoMax copies portées
+  const versions = {};
+  for (const it of items) (versions[it.baseId] ||= []).push(it);
+  for (const [b, vs] of Object.entries(versions)) {
+    if (vs.length > 1) rows.push(` dbase_${b}:${vs.map(v => ` + x${v.idx}`).join('')} <= 1`);
+  }
+  const copies = items.filter(it => it.draco);
+  const forcedCopies = new Set(cfg.forced.filter(id => copies.some(c => c.id === id)));
+  if (copies.length) rows.push(` dmax:${copies.map(c => ` + x${c.idx}`).join('')} <= ${Math.max(cfg.fm.dracoMax || 0, forcedCopies.size)}`);
+  // objet imposé : une copie précise, ou, par son id de base, une version au choix
+  for (const id of cfg.forced) {
+    const copy = copies.find(c => c.id === id);
+    const vs = copy ? [copy] : (versions[id] || []);
+    if (vs.length) rows.push(` force_${vs[0].idx}:${vs.map(v => ` + x${v.idx}`).join('')} = 1`);
+  }
   const gelano = cfg.gelanoPaPm && items.find(i => i.id === GELANO);
   if (gelano) rows.push(` gelano: e${gelano.idx}_pm = 1`);
 
@@ -1265,7 +1279,7 @@ export function buildResult(cfg, chosen, runs, failed = null) {
   return {
     config: cfg,
     items: final.items.map(it => ({
-      id: it.id, n: it.n, s: it.s, l: it.l, img: it.img, set: it.set, st: it.st, r: it.r, c: it.c, passive: it.p || 0,
+      id: it.id, baseId: it.baseId, draco: it.draco, n: it.n, s: it.s, l: it.l, img: it.img, set: it.set, st: it.st, r: it.r, c: it.c, passive: it.p || 0,
       fm: perItem[it.id] || {}, trans: transPerItem[it.id] || null,
     })),
     points: final.points,

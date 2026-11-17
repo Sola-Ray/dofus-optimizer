@@ -2,9 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { prepare, normalizeConfig } from '../src/engine/optimize.js';
+import highsLoader from 'highs';
+import { prepare, normalizeConfig, buildSections, optimize } from '../src/engine/optimize.js';
+import { createSession } from '../src/engine/session.js';
 import { convertElement, convertEbene, convertRes, dracoCopies, baseIdOf, copyFromId, keptFrom } from '../src/engine/draco.js';
 
+const solver = {
+  open: async lp => createSession(await highs, lp),
+  solve: async (lp, o) => (await highs).solve(lp, o),
+};
+const highs = highsLoader();
 const game = JSON.parse(readFileSync(new URL('../public/game.json', import.meta.url), 'utf8'));
 
 test('Ébène : exemple du devblog', () => {
@@ -88,4 +95,24 @@ test('prepare : copie imposée régénérée même hors élément joué', () => 
 test('normalizeConfig : dracoMax à 0 sans Dracorune', () => {
   assert.equal(normalizeConfig(game, { fm: { draco: false } }).fm.dracoMax, 0);
   assert.equal(normalizeConfig(game, {}).fm.dracoMax, 2);
+});
+
+test('modèle : une version par objet, N copies au plus, objet imposé = une version', () => {
+  const p = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], fm: { dracoMax: 1 } }));
+  const { rows } = buildSections({ ...p, mode: 'crit' }, []);
+  const withCopy = p.items.find(it => it.draco);
+  assert.ok(rows.some(r => r.startsWith(` dbase_${withCopy.baseId}:`)));
+  assert.ok(rows.some(r => /^ dmax:.* <= 1$/.test(r)));
+  // objet imposé par son id de base : la contrainte porte sur toutes ses versions
+  const forced = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], forced: [withCopy.baseId] }));
+  const versions = forced.items.filter(it => it.baseId === withCopy.baseId).map(it => `x${it.idx}`);
+  const row = buildSections({ ...forced, mode: 'crit' }, []).rows.find(r => r.startsWith(' force_'));
+  for (const v of versions) assert.ok(row.includes(` + ${v}`), v);
+  assert.ok(row.endsWith('= 1'));
+});
+test('optimiseur : au plus N Dracorunes, jamais deux versions du même objet', { timeout: 600_000 }, async () => {
+  const r = await optimize(solver, game, { breedId: 7, elements: ['feu'], critMode: 'crit', maxIterations: 3, fm: { dracoMax: 1 } });
+  assert.ok(r.items.filter(it => it.draco).length <= 1);
+  const bases = r.items.map(it => it.baseId);
+  assert.equal(new Set(bases).size, bases.length);
 });
