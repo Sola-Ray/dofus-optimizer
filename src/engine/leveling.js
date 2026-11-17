@@ -10,6 +10,7 @@ import {
   pruneTopK, rebuildProblem, startStatsOf, startCuts, kelley, finalize, buildResult, cutRow, ctxOf, mapCut, mapStart,
 } from './optimize.js';
 import { classSpells, elementSpells, score } from './damage.js';
+import { keptFrom } from './draco.js';
 
 export const DEFAULT_LEVELING = {
   tiers: [
@@ -40,7 +41,7 @@ const RESERVED = new Set(['free']);
 const suffix = (text, k) => text.replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, id => (RESERVED.has(id) ? id : `${id}__${k}`));
 
 function tierConfig(game, config, lv, tier) {
-  const off = { pctExoOn: false, overOn: false, exoPA: false, exoPM: false, exoPO: false, transcendance: false };
+  const off = { pctExoOn: false, overOn: false, exoPA: false, exoPM: false, exoPO: false, transcendance: false, draco: false };
   return normalizeConfig(game, {
     ...config,
     level: tier.level,
@@ -113,16 +114,33 @@ export async function optimizeLeveling(solver, game, config, onProgress = () => 
     const sol = best.sols[k];
     const [fin, finAlone] = await Promise.all([finalize(solver, p, { ...sol, value: best.scores[k] }), finalize(solver, p, alone[k].best)]);
     const result = buildResult(cfgs[k], { mode, ...fin }, [{ mode, realScore: fin.realScore }]);
-    const prev = k ? new Set(best.sols[k - 1].items.map(it => it.id)) : null;
+    const prev = k ? best.sols[k - 1].items : null;
     return {
       level: tiers[k].level,
       result,
       alone: finAlone.realScore,
-      added: prev ? sol.items.filter(it => !prev.has(it.id)).map(it => it.id) : sol.items.map(it => it.id),
-      kept: prev ? sol.items.filter(it => prev.has(it.id)).map(it => it.id) : [],
+      added: prev ? sol.items.filter(it => !keptFrom(prev, it)).map(it => it.id) : sol.items.map(it => it.id),
+      kept: prev ? sol.items.filter(it => keptFrom(prev, it)).map(it => it.id) : [],
     };
   }));
   return { leveling: { ...lv, tiers }, tiers: results, candidates: ids.size };
+}
+
+// Lignes de changement : c_id__k >= x_id__k - (x des prédécesseurs au palier k - 1). Pour un original,
+// le seul prédécesseur est l'original ; pour une copie Dracorune, la même copie puis l'original :
+// draconiser un objet porté n'est pas un changement.
+export function changeRows(problems) {
+  const idxOf = problems.map(p => new Map(p.items.map(it => [it.id, it.idx])));
+  const chg = [];
+  for (let k = 1; k < problems.length; k++) {
+    for (const it of problems[k].items) {
+      const preds = [it.id, ...(it.baseId !== it.id && it.baseId != null ? [it.baseId] : [])]
+        .map(id => idxOf[k - 1].get(id)).filter(i => i !== undefined);
+      const c = `c${it.id}__${k}`;
+      chg.push({ c, k, id: it.id, row: ` chg${it.id}__${k}: ${c} - x${it.idx}__${k}${preds.map(i => ` + x${i}__${k - 1}`).join('')} >= 0` });
+    }
+  }
+  return chg;
 }
 
 // Modèle commun des paliers : une copie du modèle de chaque palier (variables suffixées __k) et les
@@ -135,15 +153,7 @@ function jointModel(problems, cutsOf, lambda) {
       generals: s.generals.map(g => `${g}__${k}`), binaries: s.binaries.map(b => `${b}__${k}`),
     };
   });
-  const idxOf = problems.map(p => new Map(p.items.map(it => [it.id, it.idx])));
-  const chg = [];
-  for (let k = 1; k < problems.length; k++) {
-    for (const it of problems[k].items) {
-      const prev = idxOf[k - 1].get(it.id);
-      const c = `c${it.id}__${k}`;
-      chg.push({ c, k, id: it.id, row: ` chg${it.id}__${k}: ${c} - x${it.idx}__${k}${prev === undefined ? '' : ` + x${prev}__${k - 1}`} >= 0` });
-    }
-  }
+  const chg = changeRows(problems);
   return lpText({
     obj: parts.map(p => p.obj).join('') + chg.map(x => ` - ${lambda.toFixed(9)} ${x.c}`).join(''),
     rows: [...parts.flatMap(p => p.rows), ...chg.map(x => x.row)],
@@ -164,7 +174,7 @@ async function jointRelaxation(solver, problems, cutsOf, lambda) {
   }
 }
 
-const changesOf = sols => sols.map((s, k) => (k === 0 ? [] : s.items.filter(it => !sols[k - 1].items.some(p => p.id === it.id))));
+const changesOf = sols => sols.map((s, k) => (k === 0 ? [] : s.items.filter(it => !keptFrom(sols[k - 1].items, it))));
 
 // Kelley sur le modèle commun ; cutsOf[k] reçoit les nouvelles tangentes du palier k
 async function jointKelley(solver, problems, cutsOf, lambda, sols0, config, onProgress) {

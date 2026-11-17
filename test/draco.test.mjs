@@ -6,6 +6,7 @@ import highsLoader from 'highs';
 import { prepare, normalizeConfig, buildSections, optimize, refinish, exoNotes } from '../src/engine/optimize.js';
 import { placeItem, alternatives } from '../src/engine/edit.js';
 import { createSession } from '../src/engine/session.js';
+import { changeRows } from '../src/engine/leveling.js';
 import { convertElement, convertEbene, convertRes, dracoCopies, baseIdOf, copyFromId, keptFrom } from '../src/engine/draco.js';
 
 const solver = {
@@ -155,4 +156,13 @@ test('notes : Dracorunes posées, plafond atteint, aucune', () => {
   assert.match(note([{ draco }, { draco }]).text, /2 Dracorunes posées sur 2 autorisées, plafond atteint : une de plus rapporterait peut-être plus/);
   assert.equal(note([{}]).text, 'Aucune Dracorune : aucun objet converti ne rapporte plus que les objets choisis.');
   assert.equal(exoNotes(normalizeConfig(game, { fm: { draco: false } }), {}, {}, []).some(n => n.k === 'draco'), false);
+});
+
+test('leveling : draconiser un objet porté n\'est pas un changement', () => {
+  const orig = { id: 1234, baseId: 1234, idx: 0 }, copy = { id: '1234_e_terre_feu', baseId: 1234, idx: 1 };
+  const rows = changeRows([{ items: [orig] }, { items: [orig, copy] }]).map(x => x.row);
+  // copie au palier 1 : prédécesseurs = même copie (absente au palier 0) et original
+  assert.ok(rows.includes(' chg1234_e_terre_feu__1: c1234_e_terre_feu__1 - x1__1 + x0__0 >= 0'));
+  // original au palier 1 : seulement l'original
+  assert.ok(rows.includes(' chg1234__1: c1234__1 - x0__1 + x0__0 >= 0'));
 });
