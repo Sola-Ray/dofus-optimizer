@@ -3,6 +3,7 @@
 // la finition de l'ancien quand elle tient sur lui.
 import { FM_SLOTS, SINGLE_EXO, STAT_LABEL, lineCap } from './rules.js';
 import { parseCriteria, checkCriteria } from './criteria.js';
+import { dracoName } from './draco.js';
 import { score, elementScores } from './damage.js';
 import {
   problemBase, solutionStats, ctxOf, passiveMatters, violationsOf, fmComparison, exoNotes, withPa, parseCritMode,
@@ -78,7 +79,7 @@ export function placeItem(game, r, index, gi) {
     else lost.push(`${gi.n} : transcendance ${old.trans.n} impossible`);
   }
   // un objet posé à la main est l'original : la Dracorune de l'ancien est retirée
-  if (old.draco) lost.push(`${gi.n} : Dracorune ${old.draco.rune} retirée`);
+  if (old.draco) lost.push(`${gi.n} : Dracorune ${dracoName(old.draco)} retirée`);
   const item = { id: gi.id, baseId: gi.id, n: gi.n, s: gi.s, l: gi.l, img: gi.img, set: gi.set, st, r: gi.r, c: gi.c, passive: gi.p || 0, fm, trans };
   return { item, lost };
 }

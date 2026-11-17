@@ -176,7 +176,8 @@ export function prepare(game, cfg) {
   for (const list of Object.values(bySlot)) {
     for (const b of list) {
       if (!simple(b)) { kept.push(b); continue; }
-      const dominated = list.some(a => a !== b && simple(a) && [...keys].every(k => {
+      // une copie ne domine jamais : plafonnée (dmax) et exclusive avec son original, elle ne peut pas toujours le remplacer
+      const dominated = list.some(a => a !== b && simple(a) && !a.draco && [...keys].every(k => {
         const av = a.st[k] || 0, bv = b.st[k] || 0;
         const wa = w[k] ? Math.max(av, av + (a.fmCap[k] || 0)) : av;
         const wb = w[k] ? Math.max(bv, bv + (b.fmCap[k] || 0)) : bv;
@@ -1214,7 +1215,8 @@ export function exoNotes(cfg, stats, perItem, items = []) {
   }
   if (cfg.fm.draco) {
     const n = items.filter(it => it.draco).length;
-    const max = cfg.fm.dracoMax || 0;
+    // plafond effectif, comme la ligne dmax : les copies imposées le relèvent
+    const max = Math.max(cfg.fm.dracoMax || 0, cfg.forced.filter(id => items.some(it => it.draco && it.id === id)).length);
     const s = k => (k > 1 ? 's' : '');
     notes.push({ k: 'draco', used: n > 0, text: n === 0
       ? 'Aucune Dracorune : aucun objet converti ne rapporte plus que les objets choisis.'

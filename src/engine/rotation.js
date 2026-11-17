@@ -145,5 +145,5 @@ export function turnDamage(spells, stats, ctx, options = {}) {
 // Arme portée dans un résultat du moteur (champ `w` de l'item dans game.json), ou null
 export function equippedWeapon(game, items) {
   const it = items.find(i => i.s === 'arme');
-  return (it && game.items.find(g => g.id === it.id)?.w) || null;
+  return (it && game.items.find(g => g.id === (it.baseId ?? it.id))?.w) || null;
 }

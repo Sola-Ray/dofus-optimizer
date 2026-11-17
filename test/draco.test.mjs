@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import highsLoader from 'highs';
 import { prepare, normalizeConfig, buildSections, optimize, refinish, exoNotes } from '../src/engine/optimize.js';
 import { placeItem, alternatives } from '../src/engine/edit.js';
+import { equippedWeapon } from '../src/engine/rotation.js';
 import { createSession } from '../src/engine/session.js';
 import { changeRows } from '../src/engine/leveling.js';
 import { convertElement, convertEbene, convertRes, dracoCopies, baseIdOf, copyFromId, keptFrom } from '../src/engine/draco.js';
@@ -165,4 +166,18 @@ test('leveling : draconiser un objet porté n\'est pas un changement', () => {
   assert.ok(rows.includes(' chg1234_e_terre_feu__1: c1234_e_terre_feu__1 - x1__1 + x0__0 >= 0'));
   // original au palier 1 : seulement l'original
   assert.ok(rows.includes(' chg1234__1: c1234__1 - x0__1 + x0__0 >= 0'));
+});
+
+test('élagage : une copie ne domine jamais un original', () => {
+  // A (Intelligence 60, Dommages Feu 5) serait dominé par la copie Force -> Intelligence de B (80) ; seul un original peut dominer
+  const mk = (id, st) => ({ id, n: `i${id}`, s: 'bottes', l: 200, st, r: {}, c: null, set: 0, img: '' });
+  const g = { ...game, items: [mk(900001, { intel: 60, doFeu: 5 }), mk(900002, { force: 80, doTerre: 5 })], sets: {} };
+  const p = prepare(g, normalizeConfig(g, { breedId: 7, elements: ['feu'] }));
+  assert.ok(p.items.some(it => it.draco && it.baseId === 900002 && it.st.intel === 80), 'la copie existe');
+  assert.ok(p.items.some(it => it.id === 900001), 'A survit');
+});
+test('arme draconisée : retrouvée par son id de base', () => {
+  const w = game.items.find(i => i.s === 'arme' && i.w);
+  assert.equal(equippedWeapon(game, [{ s: 'arme', id: `${w.id}_e_terre_feu`, baseId: w.id }]), w.w);
+  assert.equal(equippedWeapon(game, [{ s: 'arme', id: w.id }]), w.w);
 });

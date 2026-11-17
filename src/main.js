@@ -6,7 +6,7 @@ import { turnDamage, equippedWeapon } from './engine/rotation.js';
 import { PASSIVES } from './engine/passives.js';
 import { evaluateStuff, placeItem, alternatives } from './engine/edit.js';
 import { STAT_LABEL, ELEMENTS, STAT_CAP, ELEMENT_RES, totalStat } from './engine/rules.js';
-import { DRACO_ELEMENTS } from './engine/draco.js';
+import { dracoText } from './engine/draco.js';
 
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -464,13 +464,6 @@ function conditionText(c) {
     const m = /^([A-Za-z]{2})([<>=!~])(.*)$/.exec(atom);
     return m && COND_LABEL[m[1]] ? `${COND_LABEL[m[1]]} ${m[2]} ${m[3]}` : atom;
   }).join(' et ')).join(' ou ');
-}
-
-// Conversion d'une Dracorune : « Force → Agilité », « Éléments → Puissance et Dommages »
-function dracoText(d) {
-  if (d.kind === 'ebene') return 'Éléments → Puissance et Dommages';
-  if (d.kind === 'ivoire') return `${STAT_LABEL[ELEMENT_RES[d.from]]} → ${STAT_LABEL[ELEMENT_RES[d.to]]}`;
-  return `${STAT_LABEL[DRACO_ELEMENTS[d.from][0]]} → ${STAT_LABEL[DRACO_ELEMENTS[d.to][0]]}`;
 }
 
 // Fiche complète façon infobulle du jeu

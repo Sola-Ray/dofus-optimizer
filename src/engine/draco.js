@@ -1,9 +1,17 @@
 // Dracorunes (MàJ 3.8) : conversions de lignes d'objet et copies « draconisées » pour le moteur.
 // Module pur (pas de solveur) ; règles et choix : docs/superpowers/specs/2026-11-17-dracorunes-design.md
-import { ELEMENT_RES, ELEMENT_RF, CARACS, FM_SLOTS } from './rules.js';
+import { ELEMENT_RES, ELEMENT_RF, CARACS, FM_SLOTS, STAT_LABEL } from './rules.js';
 
 // Élément -> [carac, dommages]. Le neutre n'est pas une cible : le moteur le joue en Force (donc terre).
 export const DRACO_ELEMENTS = { terre: ['force', 'doTerre'], feu: ['intel', 'doFeu'], eau: ['chance', 'doEau'], air: ['agi', 'doAir'] };
+// Ce que fait la conversion, en toutes lettres (« Intelligence → Force »)
+export function dracoText(d) {
+  if (d.kind === 'ebene') return 'Éléments → Puissance et Dommages';
+  if (d.kind === 'ivoire') return `${STAT_LABEL[ELEMENT_RES[d.from]]} → ${STAT_LABEL[ELEMENT_RES[d.to]]}`;
+  return `${STAT_LABEL[DRACO_ELEMENTS[d.from][0]]} → ${STAT_LABEL[DRACO_ELEMENTS[d.to][0]]}`;
+}
+// Nom de la rune si connu, sinon « (Carac source → Carac cible) »
+export const dracoName = d => d.rune || `(${dracoText(d)})`;
 export const DRACO_RES = ['feu', 'eau', 'terre', 'air', 'neutre'];
 // Nom de rune par élément cible connu (seule l'Émeraude est connue) : à compléter à la sortie de la 3.8.
 export const DRACO_RUNES = { air: 'Émeraude', ebene: 'Ébène', ivoire: 'Ivoire' };
