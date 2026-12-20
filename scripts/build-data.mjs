@@ -259,6 +259,18 @@ try {
   if (e.code !== 'ENOENT') throw e;
   console.warn('data/dofusbook-spells.json absent : zones des sorts non renseignées');
 }
+// Classe absente de l'export DofusBook (Bellaphone, 3.8) : zones lues dans zoneDescr (forme 80 = une case)
+for (const b of outBreeds) {
+  const spellsOf = b.variants.flat().map(id => outSpells[id]);
+  if (spellsOf.some(s => s.zb)) continue;
+  console.warn(`${b.n} : absent de data/dofusbook-spells.json, zones prises dans DofusDB`);
+  for (const s of spellsOf) {
+    const hits = s.lines.filter(l => !l.crit && !l.s && l.k !== 'soin' && /(^|,)[ALM](,|$)/.test(l.tm || 'A'));
+    const zb = [...new Set(hits.map(l => l.z))].map(z => z.split(':').map(Number))
+      .map(([shape, size]) => ['Ennemi', !shape || shape === 80 ? 'case' : `forme ${shape}`, size || 1]);
+    if (zb.length) s.zb = zb;
+  }
+}
 
 const passives = {};
 for (const id of passiveIds) {

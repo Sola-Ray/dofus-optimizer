@@ -13,8 +13,8 @@ export function dracoText(d) {
 // Nom de la rune si connu, sinon « (Carac source → Carac cible) »
 export const dracoName = d => d.rune || `(${dracoText(d)})`;
 export const DRACO_RES = ['feu', 'eau', 'terre', 'air', 'neutre'];
-// Nom de rune par élément cible connu (seule l'Émeraude est connue) : à compléter à la sortie de la 3.8.
-export const DRACO_RUNES = { air: 'Émeraude', ebene: 'Ébène', ivoire: 'Ivoire' };
+// Nom de rune par élément cible (objets 31564 à 31573 de DofusDB, 3.8).
+export const DRACO_RUNES = { terre: 'Ocre', feu: 'Pourpre', eau: 'Turquoise', air: 'Émeraude', ebene: 'Ébène', ivoire: 'Ivoire' };
 
 const DO_KEYS = ['doTerre', 'doFeu', 'doEau', 'doAir'];
 const EBENE_PCT = 70; // Puissance et dommages = 70 % du plus haut, en entiers (0,7 * 90 flottant donne 62) ; arrondi inférieur à vérifier en jeu

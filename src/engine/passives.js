@@ -162,7 +162,7 @@ export const PASSIVES = {
     [14949, 'réduction des dommages'], [14950, 'état Pesanteur'], [15739, 'retrait PM, PM gagnés en achevant'],
     [15984, 'attirance'], [15996, 'vol de résistances'], [17307, 'bouclier'], [18674, 'soin'],
     [31857, 'renvoi de dommages et retrait de portée'], [31858, 'retrait'], [31859, 'Dommages Poussée et PM aux alliés'],
-    [31861, 'soin'], [31880, 'résistances'], [31881, 'état Indéplaçable'],
+    [31861, 'soin'], [31880, 'résistances'], [31881, 'état Indéplaçable'], [31720, 'résistances'],
     [8862, 'aucun texte dans les données'], [28355, 'aucun texte dans les données'],
     [28364, 'aucun texte dans les données'], [30679, 'aucun texte dans les données'],
   ].map(([id, what]) => [id, { moyen: {}, burst: {}, none: what }])),

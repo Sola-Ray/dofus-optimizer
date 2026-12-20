@@ -71,6 +71,15 @@ test('formule de dégâts : cas calculé à la main', () => {
   assert.equal(simulateSpell(spell, stats, { ...ctx, attack: 'melee' }, { resFeu: 20, rfFeu: 10 }).rows.normal[0].min, 1003);
 });
 
+test('Bellaphone : une seule variante par sort, zones renseignées', () => {
+  const rolls = id => spellAtLevel(game.spells[id], 200).lines.filter(l => l.k !== 'soin' && !l.crit).map(l => [l.min, l.max]);
+  assert.deepEqual(rolls(33311), [[23, 26]]); // Pyrolyse : Bellaura de taille 2, pas la somme des trois tailles
+  assert.deepEqual(rolls(33231), [[39, 43]]); // Funérailles : sans le bonus « seul ennemi »
+  assert.deepEqual(rolls(33200), [[34, 38]]); // Khamsin : joué par un sous-sort
+  assert.equal(isZone(game.spells[33311]), true);
+  assert.equal(isZone(game.spells[33198]), false); // Zéphyr : une case
+});
+
 test('profil PvE : résistances des monstres et sorts de zone', () => {
   const t = pveTarget(game, 200);
   assert.ok(t.n > 100, 'assez de monstres au niveau 200');
@@ -120,7 +129,7 @@ test('forgemagie finale : conditions de port respectées', { timeout: 120_000 },
 // Iop terre : plancher à 55 % de critique. Eni feu : compromis à 70 %. Iop terre reste 0,5 % sous
 // Huzounet : son stuff joue 26 % de critique, ce qu'aucun mode ne couvre (sans critique compte 0, les
 // planchers s'arrêtent à 55 %) ; d'où la marge de 1 %. Sans cible : 1 448,7 et 1 048,8.
-const SNAPSHOT = { '1Kjm2': [1253.2, 'crit55'], '15Y7N': [1780.0, 'crit70'] };
+const SNAPSHOT = { '1Kjm2': [1272.0, 'crit55'], '15Y7N': [1796.0, 'crit70'] };
 const BEAT_MARGIN = 0.01;
 
 test('mode critique auto : 100 %, sans, et deux planchers intermédiaires', () => {

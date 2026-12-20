@@ -18,6 +18,7 @@ import { passiveEffect, paFactor } from './passives.js';
 //   none    : aucun dégât direct (les lignes du sort sont jouées plus tard, par un autre effet)
 //   add     : lignes absentes des données (jouées par un sous-sort non téléchargé)
 //   client  : garder les lignes d'affichage (explosion différée sûre : Sablier, Sentence…)
+//   keep    : ne garder que ces lignes (variantes exclusives que le masque ne distingue pas)
 //   delayed : écarter les lignes à retardement (coup qui ne part que sous condition)
 //   sub     : compter les lignes des sous-sorts (true, ou liste d'ids de sous-sorts) ; sinon écartées
 //             (variantes exclusives, rebonds sur d'autres cibles : voir build-data.mjs)
@@ -71,6 +72,10 @@ export const SPELL_RULES = {
   12878: stack(6, 1, 'Fanfaronnade : +6 par placement (attirance, poussée, téléportation), 1 entre deux lancers.'),
   25861: stack(5, 1, 'Chœur Strident : +5 par Moquerie ou Feu Follet mort, une fois par tour.'),
   32454: stack(5, 2, 'Œil pour Œil : +5 par attaque ennemie subie au tour précédent, 2 attaques.'),
+  // Bellaphone : la taille de la Bellaura est de 2 par défaut (compteur 33276)
+  33311: { keep: l => l.z === '67:2', note: 'Pyrolyse : Bellaura de taille 2 supposée (les dégâts baissent quand elle grandit).' },
+  33231: { keep: l => /(^|,)\*Ct33278=0(,|$)/.test(l.tm || ''), note: 'Funérailles : sans le bonus contre un ennemi seul dans la Bellaura.' },
+  33200: { add: hit('air', 34, 38, 41, 46), note: 'Khamsin : premier coup du sous-sort (34 à 38 Air), sans les rebonds.' },
   32442: stack(6, 2, 'Flèche de Rédemption : +6 par retrait de PA ou PM réussi, 2 retraits entre deux lancers.'),
   13469: stack(10, 1, 'Oblitération : +10 par explosion de bombe, 1 explosion entre deux lancers.'),
 };
@@ -114,7 +119,7 @@ export function directLines(spell) {
   // d'affichage du sort qui les recopient
   const subs = rule.sub ? (spell.lines || []).filter(l => l.s && (rule.sub === true || rule.sub.includes(l.s))) : [];
   const mirrored = l => l.c && subs.some(o => o.k === l.k && o.el === l.el && o.min === l.min && o.max === l.max && o.crit === l.crit);
-  const all = [...(spell.lines || []).filter(l => !l.s && !mirrored(l)), ...subs, ...(rule.add || [])];
+  const all = [...(spell.lines || []).filter(l => !l.s && !mirrored(l) && (!rule.keep || !isDamage(l) || rule.keep(l))), ...subs, ...(rule.add || [])];
   const without = new Set(all.flatMap(l => [...(l.tm || '').matchAll(/(^|,)\*e(\d+)/g)].map(m => m[2])));
   const states = [...new Set(all.filter(l => !l.tr).map(casterState).filter(st => st && !without.has(st)))];
   const usable = l => hitsEnemy(l) && !targetState(l) && !setupVariant(l) && !(rule.delayed && l.dl);
