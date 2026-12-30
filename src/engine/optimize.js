@@ -7,19 +7,19 @@
 import {
   baseStats, statPoints, SCROLL, CARACS, ELEMENT_STAT, ELEMENT_DO, ELEMENT_RES,
   FM_ITEM_WEIGHT, FM_SLOTS, SLOT_LIMIT, SINGLE_EXO, STAT_LABEL, PA_CAP, STAT_CAP, lineCap, pointSegments,
-  DERIVED, totalStat,
+  DERIVED, totalStat, attackKeys,
 } from './rules.js';
 import { parseCriteria, checkCriteria } from './criteria.js';
 import { classSpells, elementSpells, score, elementScores, paFactor, SPELL_RULES, pveTarget, simTarget, DEFAULT_AOE } from './damage.js';
 import { turnDamage } from './rotation.js';
 import { PASSIVES } from './passives.js';
-import { dracoCopies, copyFromId, baseIdOf, isForced } from './draco.js';
+import { dracoCopies, copyFromId, baseIdOf, isForced, dracoForbidden } from './draco.js';
 
 export const DEFAULT_CONFIG = {
   breedId: 7,
   level: 200, // niveau du personnage : filtre les items, les sorts, les points de carac
   elements: ['feu'],
-  attack: 'dist', // 'dist' | 'melee'
+  attack: 'dist', // 'dist' | 'melee' | 'mixte' (un coup sur deux de chaque)
   scenario: 'moyen', // 'moyen' | 'burst'
   fullScroll: true,
   min: { pa: 12, pm: 6 }, // minimums de stats (n'importe quelle clé, + resMoy)
@@ -85,7 +85,7 @@ function derivedMinRows(k, v, lin, tag) {
 // ---------- Préparation ----------
 
 function relevantKeys(cfg) {
-  const keys = new Set(['do', 'puissance', 'crit', 'doCrit', 'pctSorts', 'pctFinaux', cfg.attack === 'melee' ? 'pctMelee' : 'pctDist',
+  const keys = new Set(['do', 'puissance', 'crit', 'doCrit', 'pctSorts', 'pctFinaux', ...attackKeys(cfg.attack),
     'pa', 'pm', 'vita', ...CARACS, ...RES_KEYS]);
   for (const el of cfg.elements) { keys.add(ELEMENT_STAT[el]); keys.add(ELEMENT_DO[el]); }
   for (const k of Object.keys(cfg.min)) if (k !== 'resMoy') { keys.add(k); for (const [c] of DERIVED[k]?.terms || []) keys.add(c); }
@@ -101,7 +101,7 @@ export function passiveMatters(p) {
 
 // Stats forgemageables utiles : celles des dégâts et celles sous contrainte
 function fmKeys(cfg) {
-  const k = new Set(['do', 'puissance', 'crit', 'doCrit', 'pctSorts', cfg.attack === 'melee' ? 'pctMelee' : 'pctDist', ...SINGLE_EXO]);
+  const k = new Set(['do', 'puissance', 'crit', 'doCrit', 'pctSorts', ...attackKeys(cfg.attack), ...SINGLE_EXO]);
   for (const el of cfg.elements) { k.add(ELEMENT_STAT[el]); k.add(ELEMENT_DO[el]); }
   for (const m of Object.keys(cfg.min)) {
     if (m === 'resMoy') RES_KEYS.forEach(r => k.add(r));
@@ -801,11 +801,10 @@ export function fmComparison(problem, stats, passives) {
   const base = score(stats, ctx);
   const w = problem.runeWeight;
   const el = problem.cfg.elements[0];
-  const pctKey = problem.cfg.attack === 'melee' ? 'pctMelee' : 'pctDist';
   const over = k => ({ label: `Over +${Math.floor(15 / w[k])} ${STAT_LABEL[k]} (poids 15)`, add: { [k]: Math.floor(15 / w[k]) } });
   const opts = [
     { label: 'Exo +1 % Dommages sorts (poids 15)', add: { pctSorts: 1 } },
-    { label: `Exo +1 ${STAT_LABEL[pctKey]} (poids 15)`, add: { [pctKey]: 1 } },
+    ...attackKeys(problem.cfg.attack).map(k => ({ label: `Exo +1 ${STAT_LABEL[k]} (poids 15)`, add: { [k]: 1 } })),
     over(ELEMENT_STAT[el]), over('puissance'), over(ELEMENT_DO[el]), over('doCrit'), over('crit'),
     ...Object.values(problem.trans).map(r => ({ label: `${r.n} : +${r.v} ${STAT_LABEL[r.k]} (transcendance)`, add: { [r.k]: r.v }, trans: true })),
   ];
@@ -1236,6 +1235,8 @@ export function normalizeConfig(game, config) {
   if (!cfg.elements.length) throw new Error('Choisis au moins un élément.');
   // minimums au-delà du plafond du jeu (12 PA, 6 PM, 6 PO) : ramenés au plafond
   for (const [k, cap] of Object.entries(STAT_CAP)) if (cfg.min[k] > cap) cfg.min[k] = cap;
+  // copie imposée d'un objet qui refuse les Dracorunes (config enregistrée) : l'objet lui-même
+  cfg.forced = [...new Set(cfg.forced.map(id => (typeof id === 'string' && dracoForbidden(game.items.find(it => it.id === baseIdOf(id))) ? baseIdOf(id) : id)))];
   // sorts cochés : rangés par classe dans l'interface
   if (config.spellsByBreed) cfg.spells = config.spellsByBreed[cfg.breedId] || [];
   if (cfg.gelanoPaPm) {
@@ -1325,6 +1326,9 @@ export function violationsOf(cfg, stats) {
 // Refait seulement la forgemagie d'un stuff (items, jets et points de caractéristique figés),
 // dans le mode critique choisi à la génération
 export async function refinish(solver, game, r) {
+  // stuff sauvegardé avant que le moteur connaisse les objets sans Dracorune
+  const bad = r.items.find(it => it.draco && dracoForbidden(game.items.find(g => g.id === baseIdOf(it.id))));
+  if (bad) throw new Error(`${bad.n} ne peut pas recevoir de Dracorune : relance le calcul du stuff.`);
   const ids = new Set(r.items.map(it => it.id));
   const { mode, floor } = parseCritMode(r.crit.mode);
   const cfg = {

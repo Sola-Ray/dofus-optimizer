@@ -7,7 +7,7 @@
 // les % sorts / distance / mêlée. Sans résistance fixe l'ordre ne change rien (la rés. en % se
 // multiplie) ; avec, la rés. fixe pèse plus. Vérifié sur DofusBook sans cible (52 jets,
 // test/rounding-hypotheses.mjs) ; à confirmer en jeu avec une cible à résistances (test/verify-ingame.mjs).
-import { ELEMENTS, ELEMENT_STAT, ELEMENT_DO, ELEMENT_RES, ELEMENT_RF, PA_CAP } from './rules.js';
+import { ELEMENTS, ELEMENT_STAT, ELEMENT_DO, ELEMENT_RES, ELEMENT_RF, PA_CAP, attackPct } from './rules.js';
 import { passiveEffect, paFactor } from './passives.js';
 
 // Sorts dont les dégâts ne se lisent pas tels quels dans les données, codés à la main.
@@ -216,7 +216,7 @@ export function applyPassives(stats, passiveIds, scenario) {
 }
 
 export function multipliers(stats, mods, attack) {
-  const pct = (1 + (stats.pctSorts || 0) / 100) * (1 + (stats[attack === 'melee' ? 'pctMelee' : 'pctDist'] || 0) / 100);
+  const pct = (1 + (stats.pctSorts || 0) / 100) * (1 + attackPct(stats, attack) / 100);
   let fin = 1 + (stats.pctFinaux || 0) / 100;
   for (const f of mods.finaux) fin *= 1 + f / 100;
   return pct * fin * (1 + mods.cible / 100);

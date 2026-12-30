@@ -140,8 +140,9 @@ function renderConfig() {
         ${AUTO_ELEMENTS.map(el => `<label class="chip el-${el}"><input type="checkbox" name="el" value="${el}" ${config.elements.includes(el) && !config.autoElement ? 'checked' : ''} ${config.autoElement ? 'disabled' : ''}>${EL_LABEL[el]}</label>`).join('')}
         <label class="chip" title="Calcule un stuff par élément et garde celui qui fait le plus de dégâts"><input type="checkbox" id="autoEl" ${config.autoElement ? 'checked' : ''}>Auto</label>
       </fieldset>
-      <fieldset class="seg"><legend>Portée des attaques</legend>
+      <fieldset class="seg seg3"><legend>Portée des attaques</legend>
         <label><input type="radio" name="attack" value="dist" ${config.attack === 'dist' ? 'checked' : ''}>Distance</label>
+        <label title="La moitié des coups à distance, l'autre en mêlée : les % dommages distance et mêlée comptent chacun pour moitié"><input type="radio" name="attack" value="mixte" ${config.attack === 'mixte' ? 'checked' : ''}>Mixte</label>
         <label><input type="radio" name="attack" value="melee" ${config.attack === 'melee' ? 'checked' : ''}>Mêlée</label>
       </fieldset>
       <fieldset class="seg"><legend>Cible</legend>
@@ -895,6 +896,7 @@ function renderSim() {
               <div><h4>Jet critique <small>${Math.round(res.critChance * 100)} % de chances</small></h4><ul>${res.rows.crit.map(line).join('') || '<li>Ce sort ne fait pas de critique.</li>'}</ul></div>
             </div>
             ${offensive(sel) ? `<p class="avg">Moyenne par lancer : <strong>${fmt(res.average)}</strong> · par PA : <strong>${fmt(res.perPA)}</strong>${res.average > 0 ? ` · ${Math.ceil(target.pv / res.average)} lancers pour tuer` : ''}</p>` : ''}
+            ${offensive(sel) && ctx.attack === 'mixte' ? '<p class="hint">Portée mixte : jets calculés avec la moyenne de tes % distance et mêlée.</p>' : ''}
           ` : '<p class="empty">Ce sort n\'a pas de jet de dégâts ou de soin direct.</p>'}
           <p class="desc">${esc(sel.d).replace(/\{\{[^}]*::([^}]*)\}\}/g, '$1')}</p>
         ` : '<p class="empty">Aucun sort.</p>'}

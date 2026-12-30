@@ -115,7 +115,7 @@ export const PASSIVES = {
     note: PA_NOTE + ' Combat moyen : les 4 PM sacrifiés au tour 1 coûtent autant que 4 PA (placement). Burst : déjà en place, ils ne coûtent rien.',
   },
   // Pryximite : 2 % mêlée par ennemi à 3 cases ou moins, au début et à la fin du tour 1, pendant 3 tours
-  14948: { moyen: { pctMelee: 4 }, burst: { pctMelee: 8 }, note: 'Mêlée uniquement. Suppose 2 ennemis proches : +4 % au tour 1, +8 % aux tours 2 et 3.' },
+  14948: { moyen: { pctMelee: 4 }, burst: { pctMelee: 8 }, note: 'Ne compte que pour les coups en mêlée. Suppose 2 ennemis proches : +4 % au tour 1, +8 % aux tours 2 et 3.' },
   11368: { // Audace de Dodge : chaque tour, au hasard, +10 % critique et 1 PM, ou 40 Fuite et Dommages Poussée
     moyen: { crit: 5 }, burst: { crit: 10 },
     note: 'Une chance sur deux à chaque tour d\'avoir +10 % de critique. Les Dommages Poussée ne sont pas comptés.',
@@ -216,20 +216,21 @@ function best(s, extra, fin) {
 
 // Ébène sur un combat moyen de 5 tours, à partir des sorts joués :
 //   s.play = { aoe : part des lancers en zone (DofusBook), contact : part des lancers possibles au
-//   contact (portée minimale ≤ 1) }, s.attack = 'dist' | 'melee'.
+//   contact (portée minimale ≤ 1) }, s.attack = 'dist' | 'melee' | 'mixte'.
 // Par lancer, chance de toucher un ennemi au contact (near) et un ennemi à distance (far) :
 //   - sort en zone : EBENE_ZONE de toucher les deux (monstres groupés en PvM) ;
 //   - sort monocible : il frappe dans ton mode ; en mode distance, un sort lançable au contact
-//     touche un ennemi au contact EBENE_SINGLE fois (et inversement en mêlée).
+//     touche un ennemi au contact EBENE_SINGLE fois (et inversement en mêlée) ;
+//   - mode mixte : moyenne des deux modes, un lancer sur deux dans chacun.
 // Chaque lancer qui touche ajoute un cumul (3 tours, 5 au plus) ; bonus moyen vu par les lancers
 // du combat, EBENE_CASTS lancers par tour. Poison : les deux déclenchés dans le tour, à partir du tour 2.
 const EBENE_ZONE = 0.6, EBENE_SINGLE = 0.2, EBENE_CASTS = 3;
 function ebene(s) {
   const { aoe = 0, contact = 0, ranged = 0 } = s.play || {};
-  const melee = s.attack === 'melee';
-  // un lancer touche toujours dans ton mode ; l'autre type d'attaque dépend des zones
-  const other = aoe * EBENE_ZONE + (1 - aoe) * (melee ? ranged : contact) * EBENE_SINGLE;
-  const near = melee ? 1 : other, far = melee ? other : 1;
+  const melee = s.attack === 'melee' ? 1 : s.attack === 'mixte' ? 0.5 : 0; // part des lancers en mêlée
+  // un lancer touche toujours dans son mode ; l'autre type d'attaque dépend des zones
+  const other = reach => aoe * EBENE_ZONE + (1 - aoe) * reach * EBENE_SINGLE;
+  const near = melee + (1 - melee) * other(contact), far = (1 - melee) + melee * other(ranged);
   const avgStacks = p => {
     let total = 0, n = 0;
     const procs = [];

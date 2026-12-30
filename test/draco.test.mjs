@@ -95,6 +95,21 @@ test('prepare : copie imposée régénérée même hors élément joué', () => 
   const q = prepare(game, normalizeConfig(game, { breedId: 7, elements: ['feu'], forced: [id], fm: { draco: false } }));
   assert.ok(q.items.some(it => it.id === id), 'même sans Dracorune');
 });
+test('« Dracorune impossible » : aucune copie, même imposée', async () => {
+  const locked = game.items.filter(it => it.x?.includes('Dracorune impossible'));
+  assert.ok(locked.length >= 11);
+  const ring = locked.find(it => it.n === 'Anneau Volkorne');
+  const id = `${ring.id}_e_eau_feu`;
+  assert.equal(copyFromId(ring, id), null);
+  const cfg = normalizeConfig(game, { breedId: 7, elements: ['feu', 'air'], min: { resFeu: 20 }, forced: [id] });
+  assert.deepEqual(cfg.forced, [ring.id]);
+  const ids = new Set(locked.map(it => it.id));
+  const p = prepare(game, cfg);
+  assert.ok(p.items.some(it => it.draco));
+  assert.deepEqual(p.items.filter(it => it.draco && ids.has(it.baseId)).map(it => it.id), []);
+  // ancien stuff sauvegardé : message clair plutôt qu'un calcul faux
+  await assert.rejects(refinish(solver, game, { items: [{ id, n: ring.n, draco: {} }] }), /ne peut pas recevoir de Dracorune/);
+});
 test('normalizeConfig : dracoMax à 0 sans Dracorune', () => {
   assert.equal(normalizeConfig(game, { fm: { draco: false } }).fm.dracoMax, 0);
   assert.equal(normalizeConfig(game, {}).fm.dracoMax, 2);

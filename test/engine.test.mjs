@@ -12,6 +12,7 @@ import { optimize, refinish, normalizeConfig, critModes, parseCritMode } from '.
 import { evaluateStuff } from '../src/engine/edit.js';
 import { createSession } from '../src/engine/session.js';
 import { simulateSpell, spellAtLevel, SPELL_RULES, pveTarget, isZone } from '../src/engine/damage.js';
+import { passiveEffect } from '../src/engine/passives.js';
 import { huzounetStuffs, huzounetResult } from './huzounet.mjs';
 import { totalStat } from '../src/engine/rules.js';
 
@@ -69,6 +70,16 @@ test('formule de dégâts : cas calculé à la main', () => {
   assert.equal(res.rows.normal[0].min, 1103);
   // en mêlée, le % distance ne compte pas : 912 × 1,1 = 1003,2 → 1003
   assert.equal(simulateSpell(spell, stats, { ...ctx, attack: 'melee' }, { resFeu: 20, rfFeu: 10 }).rows.normal[0].min, 1003);
+  // mixte : un coup sur deux de chaque, moyenne des deux % : 912 × 1,1 × (1 + (10 + 20) / 200) = 1153,68 → 1153
+  assert.equal(simulateSpell(spell, { ...stats, pctMelee: 20 }, { ...ctx, attack: 'mixte' }, { resFeu: 20, rfFeu: 10 }).rows.normal[0].min, 1153);
+});
+
+test('Ébène en mode mixte : distance et mêlée se déclenchent autant, entre les deux modes purs', () => {
+  const eb = attack => passiveEffect(18629, 'moyen', { attack, play: { aoe: 0, contact: 1, ranged: 1 } });
+  const [d, m, x] = [eb('dist'), eb('melee'), eb('mixte')];
+  assert.ok(Math.abs(x.pctDist - x.pctMelee) < 1e-9);
+  assert.ok(x.pctDist > d.pctDist && x.pctDist < m.pctDist);
+  assert.ok(x.poison > d.poison);
 });
 
 test('Bellaphone : une seule variante par sort, zones renseignées', () => {

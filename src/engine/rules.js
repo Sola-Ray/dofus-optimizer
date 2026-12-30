@@ -70,6 +70,15 @@ export function pointSegments(tiers) {
   }));
 }
 
+// Lignes de % dommages qui comptent selon la portée des attaques. Mixte : la moitié des coups à
+// distance, l'autre en mêlée ; chaque ligne ne sert donc qu'un coup sur deux.
+const ATTACK_PCT = { dist: ['pctDist'], melee: ['pctMelee'], mixte: ['pctDist', 'pctMelee'] };
+export const attackKeys = attack => ATTACK_PCT[attack] || ATTACK_PCT.dist;
+export const attackPct = (stats, attack) => {
+  const keys = attackKeys(attack);
+  return keys.reduce((t, k) => t + (stats[k] || 0), 0) / keys.length;
+};
+
 export const STAT_LABEL = {
   pa: 'PA', pm: 'PM', po: 'Portée', invo: 'Invocations', vita: 'Vitalité', sagesse: 'Sagesse',
   force: 'Force', intel: 'Intelligence', chance: 'Chance', agi: 'Agilité', puissance: 'Puissance',

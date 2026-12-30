@@ -75,8 +75,13 @@ export const keptFrom = (prevItems, it) =>
   prevItems.some(p => p.id === it.id) || (it.baseId != null && prevItems.some(p => p.id === it.baseId));
 export const isForced = (cfg, it) => cfg.forced.includes(it.id) || cfg.forced.includes(it.baseId);
 
+// Objets que le jeu interdit de draconiser : effet 4280 de DofusDB, gardé en texte dans `x`
+// (Volkorne, Nocturlabe, Boréale).
+export const dracoForbidden = item => !!item?.x?.includes('Dracorune impossible');
+
 // Construit la copie d'un objet pour un code donné, ou null si la conversion est impossible.
 function makeCopy(item, kind, from, to) {
+  if (dracoForbidden(item)) return null;
   let fn, code, rune;
   if (kind === 'element') {
     if (!convertElement(item.st, from, to)) return null;
