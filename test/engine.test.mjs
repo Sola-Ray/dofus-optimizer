@@ -153,8 +153,9 @@ test('mode critique auto : 100 %, sans, et deux planchers intermédiaires', () =
 test('minimums sur des stats calculées (fuite, prospection) tenus comme en jeu', { timeout: 300_000 }, async () => {
   const highs = await highsLoader();
   const solver = { open: async lp => createSession(highs, lp), solve: async (lp, o) => highs.solve(lp, o) };
+  // une seule passe, sans Dracorune : on vérifie les minimums, pas l'optimum (sinon 60 s de MIP par passe)
   const min = { pa: 11, pm: 5, fuite: 130, pp: 180 };
-  const r = await optimize(solver, game, { breedId: 8, elements: ['terre'], attack: 'melee', critMode: 'noncrit', maxIterations: 3, min });
+  const r = await optimize(solver, game, { breedId: 8, elements: ['terre'], attack: 'melee', critMode: 'noncrit', maxIterations: 1, fm: { draco: false }, min });
   assert.deepEqual(r.violations, []);
   // fuite totale = fuite des items + floor(agilité / 10) ; prospection = items + floor(chance / 10) + 100
   assert.equal(totalStat(r.stats, 'fuite'), (r.stats.fuite || 0) + Math.floor(r.stats.agi / 10));
